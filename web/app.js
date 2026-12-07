@@ -67,6 +67,8 @@ let lastRenderedStamp = '';
 let drawerOpen = false;
 let currentFontIdx = mlGetFontIndex();
 mlApplyFontIndex(currentFontIdx);
+let currentTheme = mlGetTheme();
+mlApplyTheme(currentTheme);
 
 try {
   teacherToken = sessionStorage.getItem('ml-v2-teacher-token') || '';
@@ -256,7 +258,7 @@ function renderRoomsView() {
           <span>${online ? 'เชื่อมต่อห้องเรียนแล้ว' : (HAS_BACKEND ? 'กำลังเชื่อมต่อห้องเรียน...' : 'รอเปิดผ่านลิงก์ห้องเรียน')}</span>
         </div>
       </div>
-      <div class="entry-visual">${beam(true)}</div>
+      <div class="entry-visual">${beam(!mlIsDark())}</div>
     </section>
     <h2 style="margin-bottom:4px">เลือกห้องเรียนของคุณ</h2>
     <p class="muted" style="font-size:13px">แตะที่บัตรห้องเรียนเพื่อเข้าสู่หน้ากิจกรรม 3 เมนู</p>
@@ -543,7 +545,7 @@ function renderPreView() {
           <section class="quiz-card">
             <div class="question-index"><span>ข้อที่ 4 จาก 4 · Predict</span><span>${esc(quiz.predict.specId)}</span></div>
             <h3>${esc(quiz.predict.stem)}</h3>
-            ${renderPredictDiagram(quiz.predict, { dark: false })}
+            ${renderPredictDiagram(quiz.predict, { dark: mlIsDark() })}
             <div class="predict-inputs">
               <div>
                 <label class="field-label" for="predictPosCm" style="margin-top:0">ตำแหน่งที่คาดการณ์ (cm)</label>
@@ -1014,14 +1016,14 @@ function renderTeacherView() {
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               <span class="pill ${isArch ? 'archived' : 'live'}">${isArch ? 'ARCHIVED · อ่านอย่างเดียว' : 'ACTIVE SESSION'}</span>
               ${purposeBadge(s.purpose)}
-              <span style="font-size:12px;color:#c7ddd0">${esc(s.tabName)} · ${esc(s.room)}</span>
+              <span class="teacher-banner-meta">${esc(s.tabName)} · ${esc(s.room)}</span>
               ${s.joinPin ? `<span class="pill warn">PIN เข้าคาบ: ${esc(s.joinPin)}</span>` : ''}
             </div>
             <h2>${esc(s.label)} — ${esc(pMeta.label || s.phase)}</h2>
             <p>ทะเบียน ${s.rosterCount} คน · ผู้มาเรียนจริงที่ครูยืนยัน: ${s.presentCount ?? 'ยังไม่ระบุ'} · เวอร์ชันโจทย์ ${esc(s.contentVersion)}</p>
           </div>
           <div style="text-align:right">
-            ${(s.phase === 'PRE_OPEN' || s.phase === 'POST_OPEN') ? `<div style="font-size:11px;color:#b8d4c5">เวลาที่เหลือ</div><div style="font-size:32px;font-weight:700;color:var(--lime)" data-clock>${mlFormatClock(s.phaseDeadline, serverNow, s.phase === 'PRE_OPEN' ? s.preDurationMs : s.postDurationMs)}</div>` : ''}
+            ${(s.phase === 'PRE_OPEN' || s.phase === 'POST_OPEN') ? `<div class="teacher-timer-label">เวลาที่เหลือ</div><div class="teacher-timer-val" data-clock>${mlFormatClock(s.phaseDeadline, serverNow, s.phase === 'PRE_OPEN' ? s.preDurationMs : s.postDurationMs)}</div>` : ''}
           </div>
         </div>
         <div class="phase-stepper">
@@ -1034,7 +1036,7 @@ function renderTeacherView() {
             ${s.phase === 'PRE_CLOSED' ? `<button class="button ghost" data-next-phase="GROUP_REGISTER" data-need-confirm="0">ข้ามไปลงทะเบียนกลุ่ม</button>` : ''}
             <button class="button ghost" data-action="openPresentModal">${icon('users')} ระบุจำนวนมาเรียนจริง</button>
           </div>
-        ` : `<div style="font-size:12px;color:#d6e2dd;margin-top:8px">กำลังดูรอบย้อนหลังแบบอ่านอย่างเดียว สามารถตรวจสอบผลและส่งออกรายงานได้โดยไม่กระทบข้อมูลเดิม</div>`}
+        ` : `<div class="teacher-archived-note">กำลังดูรอบย้อนหลังแบบอ่านอย่างเดียว สามารถตรวจสอบผลและส่งออกรายงานได้โดยไม่กระทบข้อมูลเดิม</div>`}
       </section>
     `;
   }
@@ -1110,7 +1112,7 @@ function renderTeacherOverviewTab() {
               </div>
             ` : '<p class="muted" style="font-size:12px;margin-bottom:14px">ยังไม่มีคำตอบ Predict ข้อ 4</p>'}
 
-            ${renderPredictDiagram(spec, { dark: false, revealPosCm: simRightPosCm, simulate: true })}
+            ${renderPredictDiagram(spec, { dark: mlIsDark(), revealPosCm: simRightPosCm, simulate: true })}
             <div class="sim-controls">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
                 <strong>แบบจำลองคานทางทฤษฎี · เลื่อนตำแหน่งตุ้ม 50 g: <span id="simValText">${simRightPosCm} cm</span></strong>
@@ -1147,7 +1149,7 @@ function renderTeacherOverviewTab() {
                       <td>
                         <strong>${String(st.rosterNo).padStart(2, '0')}</strong> ${esc(st.displayFirst)} ${esc(st.displayLast)}
                         <div class="muted" style="font-size:10px">รหัส ${esc(st.studentId)} ${st.discrepancy ? `<span style="color:var(--red)">· แก้แสดงผล${st.discrepancy.duplicateDisplayNo ? ' (เลขที่ซ้ำ)' : ''}</span>` : ''}</div>
-                        ${st.predictReason ? `<div style="font-size:11px;color:#395548;margin-top:3px">เหตุผล Q4: ${esc(st.predictReason)}</div>` : ''}
+                        ${st.predictReason ? `<div class="student-reason-note">เหตุผล Q4: ${esc(st.predictReason)}</div>` : ''}
                       </td>
                       <td>
                         <span class="badge ${st.preReceipt ? 'done' : ''}">${st.preReceipt ? (st.preSource?.startsWith('paper') ? 'กระดาษ' : 'ส่งแล้ว') : (st.attendanceStatus === 'PRESENT' ? 'พร้อมแล้ว' : 'ยังไม่เข้า')}</span>
@@ -1380,6 +1382,7 @@ function renderProjectorView() {
   const p = projection;
   const s = p.session;
   const mode = s.projectorMode || 'STATUS';
+  const darkProj = mlIsDark();
   const simInfo = p.predictSpecPublic ? computeBeamSim(p.predictSpecPublic, simRightPosCm) : null;
 
   let stageHtml = '';
@@ -1388,15 +1391,15 @@ function renderProjectorView() {
     stageHtml = `
       <div class="projection-predict-grid">
         <div>
-          <h2 style="color:var(--lime);margin-bottom:8px">Predict ข้อ 4 · คาดการณ์ก่อนทดลอง (โจทย์ประจำรอบ)</h2>
-          <p style="font-size:16px;color:#e6f2ea;line-height:1.7;margin-bottom:12px">${esc(p.predictSpecPublic?.stem || '')}</p>
+          <h2 class="proj-accent-title" style="margin-bottom:8px">Predict ข้อ 4 · คาดการณ์ก่อนทดลอง (โจทย์ประจำรอบ)</h2>
+          <p class="proj-stem">${esc(p.predictSpecPublic?.stem || '')}</p>
           ${renderPredictDiagram(p.predictSpecPublic, {
-            dark: true,
+            dark: darkProj,
             revealPosCm: canReveal && s.projectorRevealStep >= 4 ? simRightPosCm : null,
             simulate: canReveal && s.projectorRevealStep >= 4
           })}
           ${canReveal && s.projectorRevealStep >= 4 ? `
-            <div class="sim-controls dark">
+            <div class="sim-controls proj-sim-box">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
                 <strong>แบบจำลองคานทางทฤษฎี · ตำแหน่งตุ้ม 50 g: ${simRightPosCm} cm</strong>
                 <button class="button ghost" data-action="resetSim" style="min-height:36px">รีเซ็ตไปค่าโจทย์ (${p.predictExpectedPosCm} cm)</button>
@@ -1409,13 +1412,13 @@ function renderProjectorView() {
               <div class="sim-readout">
                 <div><small>M ทวนเข็ม</small><br><strong>${simInfo.mCcwNm.toFixed(3)} N·m</strong></div>
                 <div><small>M ตามเข็ม</small><br><strong>${simInfo.mCwNm.toFixed(3)} N·m</strong></div>
-                <div><small>สถานะแบบจำลอง</small><br><strong style="color:var(--lime)">${simInfo.balanced ? 'สมดุล' : (simInfo.netNm > 0 ? 'ทวนเข็ม' : 'ตามเข็ม')}</strong></div>
+                <div><small>สถานะแบบจำลอง</small><br><strong class="proj-accent-text">${simInfo.balanced ? 'สมดุล' : (simInfo.netNm > 0 ? 'ทวนเข็ม' : 'ตามเข็ม')}</strong></div>
               </div>
             </div>
           ` : ''}
         </div>
         <div>
-          <h3 style="color:var(--lime)">การเปิดเฉลยทางทฤษฎีทีละขั้น (ครูควบคุม)</h3>
+          <h3 class="proj-accent-title">การเปิดเฉลยทางทฤษฎีทีละขั้น (ครูควบคุม)</h3>
           ${!canReveal ? `<div class="step-box"><p>กำลังเปิดรับคำตอบอยู่ ปิดรับคำตอบก่อนจึงจะเปิดเฉลยทีละขั้นและฮิสโทแกรมได้</p></div>` : `
             <div class="btn-row" style="margin-top:10px">
               ${[0, 1, 2, 3, 4].map(st => `<button class="button ${s.projectorRevealStep === st ? 'lime' : 'ghost'}" data-proj-step="${st}" style="min-height:38px">${st === 0 ? 'ซ่อนเฉลย' : 'ขั้นที่ ' + st}</button>`).join('')}
@@ -1425,7 +1428,7 @@ function renderProjectorView() {
               <div class="step-box" style="margin-top:14px">
                 <strong>การกระจายคำตอบที่คาดการณ์ (n = ${p.predictHistogram.n} · ไม่ระบุชื่อ)</strong>
                 <div class="projection-hist">
-                  ${p.predictHistogram.bars.map(b => `<div style="display:grid;grid-template-columns:64px 1fr 48px;gap:8px;align-items:center;font-size:13px"><span>${b.positionCm} cm</span><div style="height:12px;background:#ffffff1a;border-radius:6px;overflow:hidden"><div style="height:100%;width:${b.pct}%;background:var(--lime)"></div></div><span>${b.count}</span></div>`).join('')}
+                  ${p.predictHistogram.bars.map(b => `<div class="proj-hist-row"><span>${b.positionCm} cm</span><div class="proj-hist-track"><div class="proj-hist-fill" style="width:${b.pct}%"></div></div><span>${b.count}</span></div>`).join('')}
                 </div>
               </div>
             ` : ''}
@@ -1436,14 +1439,14 @@ function renderProjectorView() {
   } else if (mode === 'PRE_DIST' || mode === 'POST_DIST') {
     const list = mode === 'PRE_DIST' ? p.preDistribution : p.postDistribution;
     stageHtml = list ? `
-      <h2 style="color:var(--lime);margin-bottom:14px">${mode === 'PRE_DIST' ? 'ภาพรวมคำตอบ Precheck (แยกตามแนวคิด · ไม่ระบุชื่อ)' : 'ภาพรวมคำตอบ Postcheck (ครูเลือกแสดง)'}</h2>
+      <h2 class="proj-accent-title" style="margin-bottom:14px">${mode === 'PRE_DIST' ? 'ภาพรวมคำตอบ Precheck (แยกตามแนวคิด · ไม่ระบุชื่อ)' : 'ภาพรวมคำตอบ Postcheck (ครูเลือกแสดง)'}</h2>
       <div class="projection-bars" style="max-width:1050px">
         ${list.map(item => `
           <div class="projection-item">
             <h3>${esc(item.questionId)} (n = ${item.denominator})</h3>
             ${item.categories.map(c => `
               <div style="margin:10px 0">
-                <div style="display:flex;justify-content:space-between;font-size:12px;color:#d6e8dc"><span>${esc(c.label)}</span><strong>${c.count} (${c.pct !== null ? c.pct + '%' : 'N/A'})</strong></div>
+                <div class="proj-dist-label"><span>${esc(c.label)}</span><strong>${c.count} (${c.pct !== null ? c.pct + '%' : 'N/A'})</strong></div>
                 <div class="bar-track" style="margin-top:4px"><div class="bar-fill" style="width:${c.pct ?? 0}%"></div></div>
               </div>
             `).join('')}
@@ -1461,12 +1464,12 @@ function renderProjectorView() {
         <button class="button ${s.projectorMaskHeader ? 'lime' : 'ghost'}" data-action="toggleProjMask">${s.projectorMaskHeader ? 'ปิดแถบชื่อบนหัวกระดาษ: เปิด' : 'ปิดแถบชื่อบนหัวกระดาษ: ปิด'}</button>
       </div>
       ${sel ? `
-        <h2 style="color:var(--lime)">ผลงานใบงาน A · กลุ่ม ${esc(sel.groupId)} (ได้รับ ${sel.receivedReviewsCount} ข้อเสนอแนะ · ไม่จัดอันดับดาว)</h2>
+        <h2 class="proj-accent-title">ผลงานใบงาน A · กลุ่ม ${esc(sel.groupId)} (ได้รับ ${sel.receivedReviewsCount} ข้อเสนอแนะ · ไม่จัดอันดับดาว)</h2>
         <div class="projection-group-grid">
-          ${[1, 2].map(pg => `<div class="upload-slot" style="background:rgba(15,45,117,0.52);border-color:rgba(125,211,252,0.35)">
-            <strong style="color:#e0f2fe">หน้า ${pg}</strong>
-            <div class="upload-preview-wrap" style="background:rgba(8,30,70,0.68);min-height:240px">
-              ${projectorImages['page' + pg] ? `<img src="${projectorImages['page' + pg]}" alt="ผลงานกลุ่ม ${esc(sel.groupId)} หน้า ${pg}">${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}` : '<span style="color:#93c5fd">กำลังโหลดภาพหรือยังไม่มีภาพ...</span>'}
+          ${[1, 2].map(pg => `<div class="upload-slot proj-group-slot">
+            <strong class="proj-group-slot-title">หน้า ${pg}</strong>
+            <div class="upload-preview-wrap proj-group-preview" style="min-height:240px">
+              ${projectorImages['page' + pg] ? `<img src="${projectorImages['page' + pg]}" alt="ผลงานกลุ่ม ${esc(sel.groupId)} หน้า ${pg}">${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}` : '<span class="muted">กำลังโหลดภาพหรือยังไม่มีภาพ...</span>'}
             </div>
           </div>`).join('')}
         </div>
@@ -1498,6 +1501,7 @@ function renderProjectorView() {
           ${[['STATUS', 'สถานะ & เวลา'], ['PREDICT', 'โจทย์ข้อ 4 + แบบจำลอง'], ['PRE_DIST', 'ภาพรวม Precheck'], ['GROUP', 'ผลงานกลุ่ม'], ['POST_DIST', 'ภาพรวม Postcheck']].map(([m, lbl]) => `
             <button class="button ${mode === m ? 'active' : 'ghost'}" data-proj-mode="${m}">${lbl}</button>
           `).join('')}
+          <button class="button ghost" data-action="toggleTheme" title="สลับโหมดสว่าง/กลางคืน">${icon(darkProj ? 'sun' : 'moon')} ${darkProj ? 'โหมดสว่าง' : 'โหมดกลางคืน'}</button>
           ${btn('กลับหน้าครู', 'goTeacher', 'ghost', 'close')}
         </div>
       </div>
@@ -1532,10 +1536,18 @@ function renderDrawer() {
   box.innerHTML = `
     <div class="drawer-head">
       <div>
-        <strong style="font-family:var(--font-display);font-size:1.05rem;color:#0a2561">เมนูห้องเรียน</strong>
+        <strong class="drawer-title">เมนูห้องเรียน</strong>
         <div class="muted" style="font-size:0.75rem">Moment Lab Classroom V2.0</div>
       </div>
       <button class="icon-button" data-action="closeDrawer" aria-label="ปิดเมนู">${icon('close')}</button>
+    </div>
+
+    <div class="drawer-section">
+      <div class="drawer-label">โหมดสีหน้าจอ (${currentTheme === 'dark' ? 'โหมดกลางคืน · พื้นดำ' : 'โหมดสว่าง · พื้นขาว'})</div>
+      <div class="theme-preset-grid">
+        <button type="button" class="font-preset-btn ${currentTheme === 'light' ? 'active' : ''}" data-theme-pick="light">${icon('sun')} โหมดสว่าง</button>
+        <button type="button" class="font-preset-btn ${currentTheme === 'dark' ? 'active' : ''}" data-theme-pick="dark">${icon('moon')} โหมดกลางคืน</button>
+      </div>
     </div>
 
     <div class="drawer-section">
@@ -2006,7 +2018,7 @@ async function openCreateSessionModal() {
       <label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px">
         <input type="checkbox" id="csSplitQ4"> แยกล็อกข้อ 4 (Predict) ให้ครูกดปลดล็อกระหว่างทำ
       </label>
-      <div id="csPreviewDiagram" style="margin-top:10px;max-width:500px;margin-left:auto;margin-right:auto">${createPreviewSpec ? renderPredictDiagram(createPreviewSpec, { dark: false, revealPosCm: createPreviewSpec.expectedPosCm }) : ''}</div>
+      <div id="csPreviewDiagram" style="margin-top:10px;max-width:500px;margin-left:auto;margin-right:auto">${createPreviewSpec ? renderPredictDiagram(createPreviewSpec, { dark: mlIsDark(), revealPosCm: createPreviewSpec.expectedPosCm }) : ''}</div>
       <div class="btn-row" style="justify-content:flex-end;margin-top:12px">
         <button class="button" type="button" data-action="dismiss">ยกเลิก</button>
         <button class="button primary" type="submit" id="csSubmitBtn">${icon('plus')} ยืนยันสร้างรอบใหม่</button>
@@ -2020,7 +2032,7 @@ async function openCreateSessionModal() {
       const res = await rpc('v2_previewPredict', { room: $('#csRoom').value, predictLeftPosCm: aVal === '' ? null : Number(aVal) });
       createPreviewSpec = res.predictSpec;
       const box = $('#csPreviewDiagram');
-      if (box) box.innerHTML = renderPredictDiagram(createPreviewSpec, { dark: false, revealPosCm: createPreviewSpec.expectedPosCm });
+      if (box) box.innerHTML = renderPredictDiagram(createPreviewSpec, { dark: mlIsDark(), revealPosCm: createPreviewSpec.expectedPosCm });
     } catch {}
   };
   $('#csRoom').onchange = () => {
@@ -2198,6 +2210,16 @@ function tickClock() {
 // ============================================================================
 
 document.addEventListener('click', async e => {
+  // Theme controls (Light pure-white vs Night pure-black)
+  const themePickBtn = e.target.closest('[data-theme-pick]');
+  if (themePickBtn) {
+    currentTheme = mlApplyTheme(themePickBtn.dataset.themePick);
+    if (drawerOpen) renderDrawer();
+    render();
+    notify(currentTheme === 'dark' ? 'สลับเป็นโหมดกลางคืน (พื้นหลังดำ) แล้ว' : 'สลับเป็นโหมดสว่าง (พื้นหลังขาว) แล้ว');
+    return;
+  }
+
   // Font size controls (available everywhere!)
   const fontStepBtn = e.target.closest('[data-font-step]');
   if (fontStepBtn) {
@@ -2560,6 +2582,12 @@ document.addEventListener('click', async e => {
 
   try {
     if (action === 'dismiss') dismiss();
+    else if (action === 'toggleTheme') {
+      currentTheme = mlApplyTheme(currentTheme === 'dark' ? 'light' : 'dark');
+      if (drawerOpen) renderDrawer();
+      render();
+      notify(currentTheme === 'dark' ? 'สลับเป็นโหมดกลางคืน (พื้นหลังดำ) แล้ว' : 'สลับเป็นโหมดสว่าง (พื้นหลังขาว) แล้ว');
+    }
     else if (action === 'closeDrawer') setDrawer(false);
     else if (action === 'enterDemo') {
       clearTimeout(pollTimer);

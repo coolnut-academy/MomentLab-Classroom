@@ -275,3 +275,28 @@ function mlApplyFontIndex(idx) {
   mlStoreSet('ml-v2-font-idx', clamped);
   return preset;
 }
+
+function mlGetTheme() {
+  const saved = mlStoreGet('ml-v2-theme', 'light');
+  return saved === 'dark' ? 'dark' : 'light';
+}
+
+function mlIsDark() {
+  return document.documentElement.dataset.theme === 'dark';
+}
+
+function mlApplyTheme(theme) {
+  const mode = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = mode;
+  mlStoreSet('ml-v2-theme', mode);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', mode === 'dark' ? '#000000' : '#ffffff');
+  const toggleBtn = document.getElementById('themeToggleBtn');
+  if (toggleBtn) {
+    const useEl = toggleBtn.querySelector('use');
+    if (useEl) useEl.setAttribute('href', mode === 'dark' ? '#i-sun' : '#i-moon');
+    toggleBtn.title = mode === 'dark' ? 'สลับเป็นโหมดสว่าง (พื้นขาว)' : 'สลับเป็นโหมดกลางคืน (พื้นดำ)';
+    toggleBtn.setAttribute('aria-label', toggleBtn.title);
+  }
+  return mode;
+}

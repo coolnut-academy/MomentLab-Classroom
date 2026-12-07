@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def build(preview=False, output_path=None):
     web = ROOT / 'web'
     read = lambda name: (web / name).read_text(encoding='utf-8')
-    page = '<!doctype html>\n<html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#1d63ed"><title>Moment Lab Classroom · โมเมนต์ของแรง</title>\n<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=Prompt:wght@500;600;700;800&display=swap" rel="stylesheet">\n<style>\n'
+    page = '<!doctype html>\n<html lang="th" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#ffffff"><title>Moment Lab Classroom · โมเมนต์ของแรง</title>\n<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=Prompt:wght@500;600;700;800&display=swap" rel="stylesheet">\n<style>\n'
     page += read('base.css') + '\n' + read('extra.css') + '\n' + read('v2.css')
     page += '\n</style></head><body>\n' + read('icons.html') + '\n' + read('body.html')
     app = read('app.js')

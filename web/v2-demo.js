@@ -462,7 +462,7 @@ function renderDemoPre(d) {
         <div class="section-divider"><span>Predict ข้อ 4 (ไม่คิดคะแนน) + แบบจำลองคานทางทฤษฎี</span><span>คุณคาดการณ์ไว้: ${esc(d.pre.predictPositionCm)} cm</span></div>
         <div class="dist-card">
           <p style="font-size:13px;margin-bottom:8px"><strong>เหตุผลที่คุณตอบ:</strong> ${esc(d.pre.predictReason)} · <strong>คำตอบทางทฤษฎี:</strong> 70 cm (100×10 = 50×d₂ → d₂ = 20 cm → x = 50 + 20 = 70 cm)</p>
-          ${renderPredictDiagram(ML_DEMO_PREDICT_SPEC, { dark: false, revealPosCm: d.pre.simX, simulate: true })}
+          ${renderPredictDiagram(ML_DEMO_PREDICT_SPEC, { dark: mlIsDark(), revealPosCm: d.pre.simX, simulate: true })}
           <div class="sim-controls">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
               <strong>ทดลองเลื่อนตำแหน่งตุ้ม 50 g: ${d.pre.simX} cm</strong>
@@ -523,7 +523,7 @@ function renderDemoPre(d) {
         <section class="quiz-card">
           <div class="question-index"><span>ข้อที่ 4 จาก 4 · Predict</span><span>${esc(ML_DEMO_PREDICT_SPEC.specId)}</span></div>
           <h3>${esc(ML_DEMO_PREDICT_SPEC.stem)}</h3>
-          ${renderPredictDiagram(ML_DEMO_PREDICT_SPEC, { dark: false })}
+          ${renderPredictDiagram(ML_DEMO_PREDICT_SPEC, { dark: mlIsDark() })}
           <div class="predict-inputs">
             <div>
               <label class="field-label" for="demoPredictPos" style="margin-top:0">ตำแหน่งที่คาดการณ์ (cm)</label>

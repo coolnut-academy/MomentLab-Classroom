@@ -111,8 +111,14 @@ def main():
             check_no_overflow(s_page, 'student-rooms-390')
             s_page.screenshot(path=str(ARTIFACTS / 'v2-student-rooms-390.png'), full_page=True)
 
-            # Test Hamburger drawer & Student Font Size control
+            # Test Hamburger drawer, Theme Toggle (Light white <-> Night pure black) & Font Size control
             base_font_px = s_page.evaluate('parseFloat(getComputedStyle(document.documentElement).fontSize)')
+            assert s_page.evaluate('getComputedStyle(document.body).backgroundColor') == 'rgb(255, 255, 255)', 'Light mode must be pure white'
+            s_page.locator('#themeToggleBtn').click()
+            assert s_page.evaluate('document.documentElement.dataset.theme') == 'dark'
+            assert s_page.evaluate('getComputedStyle(document.body).backgroundColor') == 'rgb(0, 0, 0)', 'Night mode must be pure black'
+            s_page.locator('#themeToggleBtn').click()
+            assert s_page.evaluate('document.documentElement.dataset.theme') == 'light'
             s_page.locator('#menuToggleBtn').click()
             s_page.locator('#navDrawer:not(.hidden)').wait_for()
             s_page.screenshot(path=str(ARTIFACTS / 'v2-drawer-390.png'), full_page=True)

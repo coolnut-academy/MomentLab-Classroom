@@ -4,37 +4,39 @@
  * from their exact rotated attachment point on the tilted meter stick.
  */
 
-function beam(light = false) {
-  const bg = light ? 'url(#heroSkyGrad)' : 'transparent';
+function beam(light = true) {
+  const dark = !light;
+  const bg = dark ? '#0b0f17' : '#ffffff';
   const rulerFill = 'url(#heroWoodGrad)';
-  const labelColor = light ? '#0f3b8c' : '#bae6fd';
-  const accent = light ? '#1d63ed' : '#38bdf8';
+  const labelColor = dark ? '#ffffff' : '#0f172a';
+  const accent = dark ? '#38bdf8' : '#1d4ed8';
+  const cordCol1 = dark ? '#93c5fd' : '#1e3a8a';
+  const cordCol2 = dark ? '#7dd3fc' : '#0369a1';
   return `<div class="beam-visual ${light ? '' : 'banner-beam'}" aria-hidden="true"><svg viewBox="0 0 460 226">
     <defs>
-      <linearGradient id="heroSkyGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#e0f2fe"/><stop offset="100%" stop-color="#dbeafe"/></linearGradient>
       <linearGradient id="heroWoodGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fef3c7"/><stop offset="50%" stop-color="#f6d58e"/><stop offset="100%" stop-color="#dfa952"/></linearGradient>
       <linearGradient id="heroMass1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2563eb"/><stop offset="100%" stop-color="#1d4ed8"/></linearGradient>
       <linearGradient id="heroMass2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0ea5e9"/><stop offset="100%" stop-color="#0284c7"/></linearGradient>
     </defs>
-    ${light ? `<rect x="0" y="0" width="460" height="226" rx="18" fill="${bg}"/>` : ''}
-    <circle cx="230" cy="108" r="88" fill="none" stroke="${accent}" stroke-opacity=".15" stroke-width="1.5"/>
-    <circle cx="230" cy="108" r="118" fill="none" stroke="${accent}" stroke-opacity=".09" stroke-width="1"/>
+    <rect x="0" y="0" width="460" height="226" rx="18" fill="${bg}"/>
+    <circle cx="230" cy="108" r="88" fill="none" stroke="${accent}" stroke-opacity="${dark ? '.22' : '.12'}" stroke-width="1.5"/>
+    <circle cx="230" cy="108" r="118" fill="none" stroke="${accent}" stroke-opacity="${dark ? '.12' : '.07'}" stroke-width="1"/>
     <g class="beam-rotor">
-      <rect x="66" y="96" width="328" height="16" rx="6" fill="${rulerFill}" stroke="#b47824" stroke-width="1.4"/>
-      <path d="M84 96v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7" stroke="#784a12" stroke-width="1.2" opacity=".75"/>
-      <line x1="126" y1="112" x2="126" y2="148" stroke="#1e3a8a" stroke-width="2"/>
-      <rect x="102" y="148" width="48" height="32" rx="8" fill="url(#heroMass1)" stroke="#93c5fd" stroke-width="1.5"/>
-      <text x="126" y="169" fill="#fff" font-size="11" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">100 g</text>
-      <line x1="334" y1="112" x2="334" y2="152" stroke="#0369a1" stroke-width="2"/>
-      <rect x="313" y="152" width="42" height="26" rx="8" fill="url(#heroMass2)" stroke="#bae6fd" stroke-width="1.5"/>
-      <text x="334" y="169" fill="#fff" font-size="11" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">50 g</text>
-      <path d="M126 76h98m12 0h98" stroke="${accent}" stroke-width="1.5" stroke-dasharray="4 4"/>
+      <rect x="66" y="96" width="328" height="16" rx="6" fill="${rulerFill}" stroke="#9a6418" stroke-width="1.4"/>
+      <path d="M84 96v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7m18-7v5m18-5v7" stroke="#5c390b" stroke-width="1.2" opacity=".8"/>
+      <line x1="126" y1="112" x2="126" y2="148" stroke="${cordCol1}" stroke-width="2.2"/>
+      <rect x="102" y="148" width="48" height="32" rx="8" fill="url(#heroMass1)" stroke="${dark ? '#93c5fd' : '#1e40af'}" stroke-width="1.5"/>
+      <text x="126" y="169" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">100 g</text>
+      <line x1="334" y1="112" x2="334" y2="152" stroke="${cordCol2}" stroke-width="2.2"/>
+      <rect x="313" y="152" width="42" height="26" rx="8" fill="url(#heroMass2)" stroke="${dark ? '#7dd3fc' : '#0369a1'}" stroke-width="1.5"/>
+      <text x="334" y="169" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">50 g</text>
+      <path d="M126 76h98m12 0h98" stroke="${accent}" stroke-width="1.6" stroke-dasharray="4 4"/>
       <text x="175" y="68" fill="${labelColor}" font-size="12" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">d₁</text>
       <text x="285" y="68" fill="${labelColor}" font-size="12" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">d₂</text>
     </g>
-    <polygon points="230,112 212,158 248,158" fill="${light ? '#1e40af' : '#1e3a8a'}" stroke="${accent}" stroke-width="1.6"/>
-    <rect x="196" y="158" width="68" height="10" rx="5" fill="${light ? '#0f2d75' : '#38bdf8'}"/>
-    <circle cx="230" cy="104" r="5" fill="#fff" stroke="${accent}" stroke-width="2.5"/>
+    <polygon points="230,112 212,158 248,158" fill="${dark ? '#2563eb' : '#1e40af'}" stroke="${accent}" stroke-width="1.6"/>
+    <rect x="196" y="158" width="68" height="10" rx="5" fill="${dark ? '#38bdf8' : '#0f172a'}"/>
+    <circle cx="230" cy="104" r="5" fill="#ffffff" stroke="${accent}" stroke-width="2.5"/>
     <text x="230" y="205" fill="${labelColor}" text-anchor="middle" font-size="11" font-weight="600" font-family="Prompt,sans-serif">โมเมนต์ของแรง · สมดุลต่อการหมุน (ΣM ทวนเข็ม = ΣM ตามเข็ม)</text>
   </svg></div>`;
 }
@@ -124,13 +126,13 @@ function renderPredictDiagram(spec, opts = {}) {
     };
   };
 
-  const bgTop = dark ? '#081e46' : '#f0f7ff';
-  const bgBot = dark ? '#0c2b61' : '#e0efff';
-  const border = dark ? '#2d63b8' : '#b7d5fb';
-  const textMain = dark ? '#f0f7ff' : '#0b2559';
-  const textMuted = dark ? '#93c5fd' : '#3b5b8c';
-  const accent = dark ? '#38bdf8' : '#1d63ed';
-  const balanceColor = dark ? '#34d399' : '#059669';
+  const bgTop = dark ? '#0a0d14' : '#ffffff';
+  const bgBot = dark ? '#0a0d14' : '#ffffff';
+  const border = dark ? '#334155' : '#cbd5e1';
+  const textMain = dark ? '#ffffff' : '#0f172a';
+  const textMuted = dark ? '#cbd5e1' : '#334155';
+  const accent = dark ? '#38bdf8' : '#1d4ed8';
+  const balanceColor = dark ? '#4ade80' : '#15803d';
 
   // Build crystal-clear ruler scale ticks (5 cm minor, 10 cm major with bold readable numbers)
   let ticks = '';
@@ -183,11 +185,11 @@ function renderPredictDiagram(spec, opts = {}) {
     const d2LabelX = Math.max((pivotX + m2X) / 2, pivotX + 42);
     armGuidesSvg = `
       <line x1="${m1X}" y1="${beamY - 38}" x2="${pivotX - 4}" y2="${beamY - 38}" stroke="${accent}" stroke-width="1.8" stroke-dasharray="4 3"/>
-      <rect x="${d1LabelX - 33}" y="${beamY - 56}" width="66" height="16" rx="8" fill="${dark ? '#10347a' : '#dbeafe'}"/>
+      <rect x="${d1LabelX - 33}" y="${beamY - 56}" width="66" height="16" rx="8" fill="${dark ? '#1e293b' : '#dbeafe'}"/>
       <text x="${d1LabelX}" y="${beamY - 44}" fill="${accent}" font-size="10.5" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">d₁ = ${d1} cm</text>
-      <line x1="${pivotX + 4}" y1="${beamY - 38}" x2="${m2X}" y2="${beamY - 38}" stroke="#0ea5e9" stroke-width="1.8" stroke-dasharray="4 3"/>
-      <rect x="${d2LabelX - 33}" y="${beamY - 56}" width="66" height="16" rx="8" fill="${dark ? '#0c4a6e' : '#e0f2fe'}"/>
-      <text x="${d2LabelX}" y="${beamY - 44}" fill="${dark ? '#7dd3fc' : '#0284c7'}" font-size="10.5" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">d₂ = ${d2} cm</text>
+      <line x1="${pivotX + 4}" y1="${beamY - 38}" x2="${m2X}" y2="${beamY - 38}" stroke="${dark ? '#38bdf8' : '#0369a1'}" stroke-width="1.8" stroke-dasharray="4 3"/>
+      <rect x="${d2LabelX - 33}" y="${beamY - 56}" width="66" height="16" rx="8" fill="${dark ? '#1e293b' : '#e0f2fe'}"/>
+      <text x="${d2LabelX}" y="${beamY - 44}" fill="${dark ? '#7dd3fc' : '#0369a1'}" font-size="10.5" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">d₂ = ${d2} cm</text>
     `;
     if (simulate && simInfo) {
       if (simInfo.balanced) {
@@ -240,8 +242,8 @@ function renderPredictDiagram(spec, opts = {}) {
       ${tendencyArcSvg}
 
       <!-- Lab metal fulcrum stand with integrated label badge (zero text collision!) -->
-      <polygon points="${pivotX},${beamY + 10} ${pivotX - 13},${beamY + 42} ${pivotX + 13},${beamY + 42}" fill="${dark ? '#1d4ed8' : '#2563eb'}" stroke="${dark ? '#7dd3fc' : '#1e3a8a'}" stroke-width="1.6"/>
-      <rect x="${pivotX - 44}" y="${beamY + 42}" width="88" height="20" rx="8" fill="${dark ? '#0f2d75' : '#1e3a8a'}" stroke="${accent}" stroke-width="1.2"/>
+      <polygon points="${pivotX},${beamY + 10} ${pivotX - 13},${beamY + 42} ${pivotX + 13},${beamY + 42}" fill="${dark ? '#2563eb' : '#1d4ed8'}" stroke="${dark ? '#7dd3fc' : '#0f172a'}" stroke-width="1.6"/>
+      <rect x="${pivotX - 44}" y="${beamY + 42}" width="88" height="20" rx="8" fill="${dark ? '#1e293b' : '#0f172a'}" stroke="${accent}" stroke-width="1.4"/>
       <text x="${pivotX}" y="${beamY + 55.5}" fill="#ffffff" font-size="10" font-weight="700" text-anchor="middle" font-family="Prompt,Tahoma,sans-serif">จุดหมุน ${pivotCm} cm</text>
 
       <!-- Tilted cartoon wooden meter stick -->
