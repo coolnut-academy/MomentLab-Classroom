@@ -78,6 +78,32 @@ function doGet() {
     .addMetaTag('viewport', 'width=device-width,initial-scale=1');
 }
 
+/**
+ * HTTP POST JSON/Upload endpoint for external static hosting (e.g. GitHub Pages).
+ * Client sends Content-Type: text/plain;charset=utf-8 (CORS simple request, no preflight).
+ * Executes the exact same server-authoritative api() / apiUpload() guards.
+ */
+function doPost(e) {
+  var out;
+  try {
+    var raw = e && e.postData && e.postData.contents ? String(e.postData.contents) : '';
+    if (!raw || raw.length > 4200000) fail_('INVALID_REQUEST');
+    var payload = JSON.parse(raw);
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) fail_('INVALID_REQUEST');
+    var endpoint = payload.endpoint === 'apiUpload' ? 'apiUpload' : 'api';
+    var req = {
+      action: payload.action,
+      data: payload.data || {},
+      teacherToken: payload.teacherToken || ''
+    };
+    out = endpoint === 'apiUpload' ? apiUpload(req) : api(req);
+  } catch (error) {
+    out = formatError_(error);
+  }
+  return ContentService.createTextOutput(JSON.stringify(out))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
 function formatError_(error) {
   var code = String(error && error.message || '');
   return { ok: false, code: ML_KNOWN_ERRORS.indexOf(code) >= 0 ? code : 'SERVICE_UNAVAILABLE' };

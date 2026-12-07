@@ -916,3 +916,28 @@ test('POST-01 & extra edge cases: 30 concurrent Postcheck submits, splitPredictG
   h.scriptProps.delete('ML_SPREADSHEET_ID');
   assert.equal(h.api('v2_roomsStatus').code, 'NOT_CONFIGURED');
 });
+
+test('GitHub Pages HTTP bridge: doPost(e) routes api and apiUpload cleanly with JSON MimeType & rejects malformed payloads', () => {
+  const h = createV2Harness();
+  setupClass(h, 'ม.4/1', 5, 91001);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'doPost Bridge' });
+
+  // Valid JSON api action through doPost
+  const res1 = h.ctx.doPost({ postData: { contents: JSON.stringify({ endpoint: 'api', action: 'v2_roomsStatus', data: {} }) } });
+  assert.equal(res1.getMimeType(), 'application/json');
+  const body1 = JSON.parse(res1.getContent());
+  assert.equal(body1.ok, true);
+  assert.equal(body1.data.activeSession.sessionId, s.sessionId);
+
+  // Teacher-protected action without token still rejected through doPost!
+  const resAuth = h.ctx.doPost({ postData: { contents: JSON.stringify({ endpoint: 'api', action: 'v2_dashboard', data: { sessionId: s.sessionId } }) } });
+  assert.equal(JSON.parse(resAuth.getContent()).code, 'TEACHER_EXPIRED');
+
+  // Teacher-protected action WITH token succeeds through doPost!
+  const resDash = h.ctx.doPost({ postData: { contents: JSON.stringify({ endpoint: 'api', action: 'v2_dashboard', data: { sessionId: s.sessionId }, teacherToken: h.getTeacherToken() }) } });
+  assert.equal(JSON.parse(resDash.getContent()).ok, true);
+
+  // Malformed JSON rejected safely
+  const resBad = h.ctx.doPost({ postData: { contents: '{not-json' } });
+  assert.equal(JSON.parse(resBad.getContent()).ok, false);
+});

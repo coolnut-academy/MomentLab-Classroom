@@ -2,10 +2,8 @@
 const DEPLOYED_URL = "https://script.google.com/macros/s/AKfycbyGXF_NQF88H9h2pLBNvi2k0eCWQqT6Z7TbALeJsiFyAkatpbP1yro38Z-TS4lxDEDRew/exec"; // Owner-authorized Apps Script web-app URL (never a secret).
 const HAS_GAS = typeof google !== 'undefined' && !!google.script?.run;
 const IS_PREVIEW = typeof location !== 'undefined' && (location.search.includes('preview') || Boolean(window.__ML_SYNTHETIC_PREVIEW__));
-// On GitHub Pages static hosting: keep #demo local (no redirect); redirect classroom visitors straight to Apps Script /exec.
-if (!HAS_GAS && DEPLOYED_URL && !IS_PREVIEW && !window.__ML_LOCAL_BRIDGE__ && location.hash !== '#demo') {
-  location.replace(DEPLOYED_URL + location.hash);
-}
+const HAS_HTTP_API = !HAS_GAS && Boolean(DEPLOYED_URL) && !IS_PREVIEW;
+const HAS_BACKEND = HAS_GAS || HAS_HTTP_API;
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -99,31 +97,66 @@ function makeErr(code) {
 
 function rpc(action, data = {}, endpoint = 'api') {
   return new Promise((resolve, reject) => {
-    if (!HAS_GAS) { reject(makeErr('NO_BACKEND')); return; }
-    let settled = false;
+    if (!HAS_BACKEND) { reject(makeErr('NO_BACKEND')); return; }
     const sent = Date.now();
     const timeoutMs = endpoint === 'apiUpload' ? 45000 : 20000;
-    const timer = setTimeout(() => {
-      if (!settled) { settled = true; reject(makeErr('TIMEOUT')); }
-    }, timeoutMs);
-    const done = () => { settled = true; clearTimeout(timer); };
-    const runner = google.script.run
-      .withSuccessHandler(res => {
-        if (settled) return;
-        done();
-        if (!res?.ok) { reject(makeErr(res?.code || 'SERVICE_UNAVAILABLE')); return; }
+
+    if (HAS_GAS) {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) { settled = true; reject(makeErr('TIMEOUT')); }
+      }, timeoutMs);
+      const done = () => { settled = true; clearTimeout(timer); };
+      const runner = google.script.run
+        .withSuccessHandler(res => {
+          if (settled) return;
+          done();
+          if (!res?.ok) { reject(makeErr(res?.code || 'SERVICE_UNAVAILABLE')); return; }
+          const srv = res.data?.serverNow ?? res.data?.session?.serverNow;
+          if (typeof srv === 'number') serverOffset = srv - (sent + Date.now()) / 2;
+          resolve(res.data);
+        })
+        .withFailureHandler(() => {
+          if (settled) return;
+          done();
+          reject(makeErr('SERVICE_UNAVAILABLE'));
+        });
+      const payload = { action, data, teacherToken };
+      if (endpoint === 'apiUpload') runner.apiUpload(payload);
+      else runner.api(payload);
+      return;
+    }
+
+    // GitHub Pages / External HTTPS mode: CORS-simple POST (text/plain) to Apps Script doPost(e)
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, timeoutMs);
+    fetch(DEPLOYED_URL, {
+      method: 'POST',
+      mode: 'cors',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ endpoint, action, data, teacherToken }),
+      signal: ctrl ? ctrl.signal : undefined
+    })
+      .then(r => {
+        if (!r.ok) throw makeErr('GAS_POST_UNAVAILABLE');
+        return r.text();
+      })
+      .then(txt => {
+        clearTimeout(timer);
+        let res;
+        try { res = JSON.parse(txt); } catch { throw makeErr('GAS_POST_UNAVAILABLE'); }
+        if (!res?.ok) throw makeErr(res?.code || 'SERVICE_UNAVAILABLE');
         const srv = res.data?.serverNow ?? res.data?.session?.serverNow;
         if (typeof srv === 'number') serverOffset = srv - (sent + Date.now()) / 2;
         resolve(res.data);
       })
-      .withFailureHandler(() => {
-        if (settled) return;
-        done();
-        reject(makeErr('SERVICE_UNAVAILABLE'));
+      .catch(err => {
+        clearTimeout(timer);
+        if (err?.name === 'AbortError') reject(makeErr('TIMEOUT'));
+        else if (err?.code) reject(err);
+        else reject(makeErr('GAS_POST_UNAVAILABLE'));
       });
-    const payload = { action, data, teacherToken };
-    if (endpoint === 'apiUpload') runner.apiUpload(payload);
-    else runner.api(payload);
   });
 }
 
@@ -205,7 +238,7 @@ function renderRoomsView() {
         <p>เลือกห้องเรียนด้านล่างเพื่อเข้าสู่ 3 กิจกรรมหลักของคาบเรียน: <strong>Precheck + Predict</strong>, <strong>งานกลุ่ม</strong> และ <strong>Postcheck + Exit Ticket</strong></p>
         <div class="entry-connection">
           <span class="connection-dot ${online ? '' : 'off'}"></span>
-          <span>${online ? 'เชื่อมต่อห้องเรียนแล้ว' : (HAS_GAS ? 'กำลังเชื่อมต่อห้องเรียน...' : 'รอเปิดผ่านลิงก์ห้องเรียน')}</span>
+          <span>${online ? 'เชื่อมต่อห้องเรียนแล้ว' : (HAS_BACKEND ? 'กำลังเชื่อมต่อห้องเรียน...' : 'รอเปิดผ่านลิงก์ห้องเรียน')}</span>
         </div>
       </div>
       <div class="entry-visual">${beam(true)}</div>
@@ -2076,7 +2109,7 @@ async function refresh(force = false) {
 
 function schedulePoll() {
   clearTimeout(pollTimer);
-  if (document.hidden || !HAS_GAS) return;
+  if (document.hidden || !HAS_BACKEND) return;
   if (view === 'demo') return;
   // Stop polling after student receives receipt on pre/post screen!
   if (view === 'pre' && studentSnap?.preReceipt) return;
@@ -2726,7 +2759,7 @@ async function init() {
   if (location.hash === '#demo') { loadDemoState(); view = 'demo'; render(); return; }
   if (location.hash === '#teacher' && teacherToken) view = 'teacher';
   render();
-  if (HAS_GAS) {
+  if (HAS_BACKEND) {
     await refresh(true);
     schedulePoll();
   }

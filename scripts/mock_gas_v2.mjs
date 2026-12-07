@@ -294,6 +294,17 @@ export function createV2Harness(options = {}) {
       newBlob: (bytes, mimeType, name) => ({ _isBlob: true, bytes, mimeType, name })
     },
     MimeType: { CSV: 'text/csv', PLAIN_TEXT: 'text/plain' },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: text => {
+        let mime = 'text/plain';
+        return {
+          setMimeType(m) { mime = m; return this; },
+          getMimeType: () => mime,
+          getContent: () => String(text)
+        };
+      }
+    },
     SpreadsheetApp: {
       openById: id => {
         if (id !== 'SYNTHETIC-SHEET-01') throw new Error('NOT_CONFIGURED');
