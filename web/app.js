@@ -976,7 +976,7 @@ function renderTeacherView() {
     <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px">
       <label class="classroom-picker" style="margin:0">รอบกิจกรรม (${readyCount}/${maxSess} รอบ)
         <select class="field" id="sessionPicker" style="width:auto;min-width:250px">
-          ${allSess.length ? allSess.map(s => `<option value="${esc(s.sessionId)}" ${s.sessionId === selectedSessionId ? 'selected' : ''}>[${esc(s.tabName)}] ${esc(s.room)} · ${esc(s.label)} (${esc(s.purpose)}) ${s.isActive ? '★ ACTIVE' : '· ARCHIVED'}</option>`).join('') : '<option value="">ยังไม่มีรอบกิจกรรม</option>'}
+          ${allSess.length ? allSess.map(s => `<option value="${esc(s.sessionId)}" ${s.sessionId === selectedSessionId ? 'selected' : ''}>[${esc(s.tabName)}] ${esc(s.room)} · ${esc(s.label)} (${esc(s.purpose)}) ${s.isActive && !s.isArchived ? '★ ACTIVE' : '· ARCHIVED'}</option>`).join('') : '<option value="">ยังไม่มีรอบกิจกรรม</option>'}
         </select>
       </label>
       <div class="subtabs" style="margin:0">

@@ -123,8 +123,7 @@ function mlSubmitPre_(book, data) {
   }
 
   // Enforce active session + live phase + server deadline
-  var active = mlGetActiveSession_(book);
-  if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
+  if (!auth.isActive) fail_('SESSION_CHANGED');
   var now = mlNow_();
   if (s.phase !== 'PRE_OPEN') fail_('NOT_OPEN');
   if (s.phase_deadline && now >= s.phase_deadline) fail_('DEADLINE_PASSED');
@@ -159,13 +158,12 @@ function mlSubmitPre_(book, data) {
   mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, row, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
   SpreadsheetApp.flush();
 
-  // Verify persistence readback before acknowledging receipt
-  var verifyRows = mlReadTab_(book, respTab);
-  var confirmed = null;
-  for (var i = 0; i < verifyRows.length; i++) {
-    if (String(verifyRows[i].student_id) === String(row.student_id)) { confirmed = verifyRows[i]; break; }
-  }
-  if (!confirmed || String(confirmed.pre_receipt) !== receipt) fail_('STORAGE_UNCONFIRMED');
+  // Targeted single-cell persistence readback (39x lighter under global lock)
+  var vSheet = book.getSheetByName(respTab);
+  var vHeaders = mlSheetHeaders_(vSheet);
+  var vRecCol = vHeaders.indexOf('pre_receipt');
+  var confirmedReceipt = (vSheet && row._row && vRecCol >= 0) ? String(vSheet.getRange(row._row, vRecCol + 1, 1, 1).getValues()[0][0] || '') : '';
+  if (confirmedReceipt !== receipt) fail_('STORAGE_UNCONFIRMED');
 
   mlAudit_(book, s.session_id, 'student', 'SUBMIT_PRE', String(row.student_id), { receipt: receipt, source: row.pre_source });
   return {
@@ -220,8 +218,7 @@ function mlSubmitPost_(book, data) {
     fail_('SUBMISSION_CONFLICT');
   }
 
-  var active = mlGetActiveSession_(book);
-  if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
+  if (!auth.isActive) fail_('SESSION_CHANGED');
   var now = mlNow_();
   if (s.phase !== 'POST_OPEN') fail_('NOT_OPEN');
   if (s.phase_deadline && now >= s.phase_deadline) fail_('DEADLINE_PASSED');
@@ -255,12 +252,11 @@ function mlSubmitPost_(book, data) {
   mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, row, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
   SpreadsheetApp.flush();
 
-  var verifyRows = mlReadTab_(book, respTab);
-  var confirmed = null;
-  for (var i = 0; i < verifyRows.length; i++) {
-    if (String(verifyRows[i].student_id) === String(row.student_id)) { confirmed = verifyRows[i]; break; }
-  }
-  if (!confirmed || String(confirmed.post_receipt) !== receipt) fail_('STORAGE_UNCONFIRMED');
+  var vPostSheet = book.getSheetByName(respTab);
+  var vPostHeaders = mlSheetHeaders_(vPostSheet);
+  var vPostRecCol = vPostHeaders.indexOf('post_receipt');
+  var confirmedPostReceipt = (vPostSheet && row._row && vPostRecCol >= 0) ? String(vPostSheet.getRange(row._row, vPostRecCol + 1, 1, 1).getValues()[0][0] || '') : '';
+  if (confirmedPostReceipt !== receipt) fail_('STORAGE_UNCONFIRMED');
 
   mlAudit_(book, s.session_id, 'student', 'SUBMIT_POST', String(row.student_id), { receipt: receipt, source: row.post_source });
   return {

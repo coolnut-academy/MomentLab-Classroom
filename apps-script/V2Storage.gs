@@ -338,11 +338,13 @@ function mlWriteTabRows_(book, name, expectedHeaders, objects, textCols) {
   var sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
   var headers = mlSheetHeaders_(sheet);
   var neededRows = objects.length + 1;
-  if (neededRows > sheet.getMaxRows()) {
-    sheet.insertRowsAfter(sheet.getMaxRows(), neededRows - sheet.getMaxRows() + 50);
+  var prevMax = sheet.getMaxRows();
+  if (neededRows > prevMax) {
+    var added = neededRows - prevMax + 50;
+    sheet.insertRowsAfter(prevMax, added);
+    mlFormatTextCols_(sheet, headers, textCols, prevMax + 1, added);
   }
   if (objects.length > 0) {
-    mlFormatTextCols_(sheet, headers, textCols, 2, objects.length);
     var matrix = objects.map(function (obj) {
       return headers.map(function (h) {
         return mlCellForSheet_(Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : null);
@@ -371,8 +373,12 @@ function mlUpsertTabRow_(book, name, expectedHeaders, matchFn, obj, textCols) {
     }
   }
   if (!targetRow) targetRow = Math.max(sheet.getLastRow() + 1, 2);
-  if (targetRow > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 100);
-  mlFormatTextCols_(sheet, headers, textCols, targetRow, 1);
+  var prevMax = sheet.getMaxRows();
+  if (targetRow > prevMax) {
+    var addRows = Math.max(100, targetRow - prevMax + 20);
+    sheet.insertRowsAfter(prevMax, addRows);
+    mlFormatTextCols_(sheet, headers, textCols, prevMax + 1, addRows);
+  }
   var rowValues = headers.map(function (h) {
     return mlCellForSheet_(Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : null);
   });
@@ -385,8 +391,11 @@ function mlAppendTabRow_(book, name, expectedHeaders, obj, textCols) {
   var sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
   var headers = mlSheetHeaders_(sheet);
   var targetRow = Math.max(sheet.getLastRow() + 1, 2);
-  if (targetRow > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 200);
-  mlFormatTextCols_(sheet, headers, textCols, targetRow, 1);
+  var prevMax = sheet.getMaxRows();
+  if (targetRow > prevMax) {
+    sheet.insertRowsAfter(prevMax, 200);
+    mlFormatTextCols_(sheet, headers, textCols, prevMax + 1, 200);
+  }
   var rowValues = headers.map(function (h) {
     return mlCellForSheet_(Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : null);
   });
@@ -1164,7 +1173,7 @@ function mlListSessions_(book, data) {
     rosterCountsByRoom: mlGetRosterCountsByRoom_(book),
     sessions: list.map(function (s) {
       var view = mlPublicSessionView_(s, true);
-      view.isActive = s.session_id === activeId && s.lifecycle_status === 'READY';
+      view.isActive = s.session_id === activeId && s.lifecycle_status === 'READY' && !view.isArchived;
       return view;
     })
   };
@@ -1476,8 +1485,9 @@ function mlRequireStudentClaim_(book, data, allowArchivedRead) {
 
   var session = mlFindSession_(book, sessionId);
   if (!session || session.lifecycle_status !== 'READY') fail_('SESSION_CHANGED');
-  var active = mlGetActiveSession_(book);
-  if (!allowArchivedRead && (!active || active.session_id !== session.session_id)) {
+  var activeId = mlGetSettingsMap_(book).active_session_id || '';
+  var isActive = activeId === session.session_id;
+  if (!allowArchivedRead && !isActive) {
     fail_('SESSION_CHANGED');
   }
   if (data.room) {
@@ -1497,7 +1507,7 @@ function mlRequireStudentClaim_(book, data, allowArchivedRead) {
   var exp = mlParseNullableNum_(found.claim_expires_at) || 0;
   if (!allowArchivedRead && exp <= mlNow_()) fail_('CLAIM_EXPIRED');
 
-  return { session: session, row: found, rows: rows, respTab: respTab };
+  return { session: session, row: found, rows: rows, respTab: respTab, isActive: isActive };
 }
 
 /** Teacher reset claim so a student can switch devices; never clears submitted answers. */
