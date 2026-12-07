@@ -602,6 +602,7 @@ def main():
             s_page.locator('input[data-upload-page="1"]').set_input_files(str(p1_g01))
             s_page.locator('[data-rotate-page="1"][data-rotate-dir="1"]').wait_for(timeout=60000)
             s_page.locator('input[data-upload-page="2"]').set_input_files(str(p2_g01))
+            s_page.locator('[data-rotate-page="2"][data-rotate-dir="1"]:not([disabled])').wait_for(timeout=60000)
             s_page.locator('[data-action="finalizeGroupUpload"]:not([disabled])').wait_for(timeout=60000)
             snap(s_page, '13_student_group_upload_mobile.png', 'หน้าจอแนบภาพใบงาน A ทั้ง 2 หน้า พร้อมตัวอย่างและปุ่มหมุนภาพ 90°')
             s_page.locator('[data-action="finalizeGroupUpload"]').click()

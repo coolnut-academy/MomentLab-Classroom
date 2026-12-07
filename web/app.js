@@ -725,7 +725,7 @@ function renderGroupView() {
             }).join('')}
           </div>
           <div class="btn-row" style="margin-top:20px">
-            <button class="button primary" data-action="finalizeGroupUpload" ${!(p1Done && p2Done) || submitting ? 'disabled' : ''}>${icon('send')} ยืนยันส่งใบงาน A ทั้ง 2 หน้า</button>
+            <button class="button primary" data-action="finalizeGroupUpload" ${!(p1Done && p2Done) || submitting || groupUi.uploadingPage > 0 ? 'disabled' : ''}>${icon('send')} ยืนยันส่งใบงาน A ทั้ง 2 หน้า</button>
           </div>
         `}
       </div>
@@ -2333,6 +2333,7 @@ document.addEventListener('click', async e => {
         uploadKey: `rot-${studentClaim.sessionId.slice(0, 8)}-${page}-${uuid().slice(0, 8)}`
       }, 'apiUpload');
       notify(`หมุนภาพใบงานหน้า ${page} และอัปเดตเรียบร้อยแล้ว`);
+      groupUi.uploadingPage = 0;
       await refresh(true);
     } catch (err) {
       notify(ML_ERRORS[err.message] || err.message, true);
@@ -2829,6 +2830,7 @@ document.addEventListener('change', async e => {
       uploadKey: `upl-${studentClaim.sessionId.slice(0, 8)}-${page}-${uuid().slice(0, 8)}`
     }, 'apiUpload');
     notify(`อัปโหลดใบงาน A หน้า ${page} สำเร็จ (${Math.round(compressed.sizeBytes / 1024)} KB)`);
+    groupUi.uploadingPage = 0;
     await refresh(true);
   } catch (err) {
     notify(ML_ERRORS[err.message] || err.message, true);
