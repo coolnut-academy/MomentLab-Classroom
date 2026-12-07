@@ -1392,6 +1392,8 @@ function mlProjection_(book, data) {
       serverNow: mlNow_(),
       rosterCount: respRows.length,
       presentCount: s.present_count,
+      preDurationMs: s.pre_duration_ms,
+      postDurationMs: s.post_duration_ms,
       projectorMode: s.config.projectorMode || 'STATUS',
       projectorRevealStep: revealStep,
       projectorPostAggregate: Boolean(s.config.projectorPostAggregate),

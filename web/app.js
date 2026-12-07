@@ -78,6 +78,20 @@ try {
   deviceId = uuid();
 }
 
+function resetGroupUi() {
+  groupUi = {
+    selectedGroupId: '',
+    members: [],
+    stagedPreviews: [null, null],
+    uploadingPage: 0,
+    peerImages: [null, null],
+    peerImagesLoadedFor: '',
+    reviewStars: 0,
+    reviewComment: '',
+    pendingReview: null
+  };
+}
+
 function serverNow() { return Date.now() + serverOffset; }
 
 function notify(text, isError = false) {
@@ -536,7 +550,7 @@ function renderPreView() {
               </div>
               <div>
                 <label class="field-label" for="predictReason" style="margin-top:0">เหตุผลสั้น ๆ ที่คาดการณ์ตำแหน่งนี้</label>
-                <input class="field" id="predictReason" type="text" maxlength="300" placeholder="อธิบายแนวคิดของตนเองสั้น ๆ" value="${esc(preDraft.predictReason)}" ${lockedInputs ? 'disabled' : ''} required>
+                <textarea class="field" id="predictReason" rows="2" maxlength="300" placeholder="อธิบายแนวคิดของตนเองสั้น ๆ" ${lockedInputs ? 'disabled' : ''} required>${esc(preDraft.predictReason)}</textarea>
               </div>
             </div>
           </section>
@@ -594,7 +608,26 @@ function renderGroupView() {
 
   // Section 1: Registration (shown during GROUP_REGISTER or if not yet registered)
   if (phase === 'GROUP_REGISTER' || (phase === 'GROUP_UPLOAD' && !myGroup)) {
-    bodyHtml = `
+    if (myGroup && !myGroup.isRepresentative) {
+      bodyHtml = `
+        <div class="card-box" style="max-width:780px">
+          <h1>ลงทะเบียนกลุ่มเรียบร้อยแล้ว (กลุ่ม ${esc(myGroup.groupId)})</h1>
+          <p>ตัวแทนกลุ่มได้เพิ่มชื่อของคุณเข้ากลุ่ม <strong>${esc(myGroup.groupId)}</strong> เรียบร้อยแล้ว กรุณาตรวจสอบรายชื่อสมาชิกด้านล่างและรอครูเปิดช่วงแนบภาพใบงาน A</p>
+          <div class="member-chip-list" style="margin-top:16px">
+            ${myGroup.members.map(m => `
+              <div class="member-chip">
+                <div>
+                  <strong>${esc(m.displayFirst)} ${esc(m.displayLast)}</strong>
+                  <span class="muted"> · เลขที่ ${m.displayNo} · รหัส ${esc(m.studentId)} ${m.isRepresentative ? '(ตัวแทนกลุ่ม)' : ''}</span>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+          <div class="inline-notice" style="margin-top:14px">หากต้องการแก้ไขรายชื่อสมาชิก ให้แจ้งตัวแทนกลุ่มหรือแจ้งครูผู้สอน</div>
+        </div>
+      `;
+    } else {
+      bodyHtml = `
       <div class="card-box" style="max-width:820px">
         <h1>ลงทะเบียนกลุ่ม (ทำระหว่างเตรียมอุปกรณ์ใบงาน A)</h1>
         <p>ตัวแทนกลุ่ม <strong>${esc(st.displayFirst)} ${esc(st.displayLast)}</strong> (รหัส ${esc(st.studentId)}) เลือกหมายเลขกลุ่มแล้วพิมพ์รหัส 5 หลักของสมาชิกทีละคน (แนะนำ ${gCtx.minGroupSize}–${gCtx.maxGroupSize} คน)</p>
@@ -613,7 +646,7 @@ function renderGroupView() {
 
         <h3 style="margin-top:18px">2. เพิ่มสมาชิกด้วยรหัสนักเรียน 5 หลัก</h3>
         <form id="addMemberForm" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
-          <input class="field" id="peerMemberId" type="text" inputmode="numeric" pattern="\\d{5}" maxlength="5" placeholder="รหัสเพื่อน 5 หลัก เช่น 00102" style="flex:1;min-width:180px" required>
+          <input class="field" id="peerMemberId" type="text" inputmode="numeric" pattern="\\d{5}" maxlength="5" placeholder="รหัสเพื่อน 5 หลัก เช่น 94202" style="flex:1;min-width:180px" required>
           <button class="button" type="submit" id="addMemberBtn">${icon('plus')} ดึงชื่อจากทะเบียน</button>
         </form>
 
@@ -635,6 +668,7 @@ function renderGroupView() {
         ${myGroup ? `<div class="inline-notice" style="margin-top:14px">ลงทะเบียนกลุ่ม <strong>${esc(myGroup.groupId)}</strong> แล้ว (${myGroup.members.length} คน) · รอครูเปิดช่วงแนบภาพใบงาน A</div>` : ''}
       </div>
     `;
+    }
   } else if (canUpload) {
     // Section 2: Upload 2 pages of Worksheet A
     const finalized = myGroup.uploadStatus === 'FINALIZED';
@@ -671,7 +705,7 @@ function renderGroupView() {
                   <span class="pill ${done ? 'done' : 'locked'}">${done ? 'อัปโหลดแล้ว' : 'ยังไม่อัปโหลด'}</span>
                 </div>
                 <div class="upload-preview-wrap">
-                  ${prevUrl ? `<img src="${prevUrl}" alt="ตัวอย่างใบงานหน้า ${page}">` : `<span class="muted" style="font-size:12px">${done ? 'บันทึกภาพลงเซิร์ฟเวอร์แล้ว' : 'ยังไม่ได้เลือกภาพ'}</span>`}
+                  ${prevUrl ? `<img src="${prevUrl}" alt="ตัวอย่างใบงานหน้า ${page}">` : done ? `<div style="text-align:center;padding:12px"><span class="muted" style="font-size:12px;display:block;margin-bottom:8px">บันทึกภาพลงเซิร์ฟเวอร์แล้ว</span><button type="button" class="button" data-load-own-page="${page}">${icon('eye')} โหลดดูภาพ</button></div>` : `<span class="muted" style="font-size:12px">ยังไม่ได้เลือกภาพ</span>`}
                 </div>
                 ${meta ? `<small class="muted">ไฟล์ยืนยันแล้ว (${Math.round((meta.sizeBytes || 0) / 1024)} KB)</small>` : ''}
                 ${(done || prevUrl) ? `
@@ -1119,12 +1153,12 @@ function renderTeacherOverviewTab() {
                         ${st.predictPositionCm !== null ? `<div style="font-size:11px;margin-top:3px">Q4: <strong>${st.predictPositionCm} cm</strong></div>` : ''}
                         ${st.interventions?.length ? `<div style="font-size:10px;color:var(--green)">ช่วยแล้ว ${st.interventions.length} ครั้ง</div>` : ''}
                       </td>
-                      <td>
+                      <td style="white-space:nowrap">
                         ${!s.isArchived ? `
                           <button class="tiny" data-reset-claim="${esc(st.studentId)}">รีเซ็ตเครื่อง</button><br>
                           <button class="tiny" data-paper-student="${esc(st.studentId)}">บันทึกกระดาษ</button><br>
                         ` : ''}
-                        <button class="tiny" data-intervene-student="${esc(st.studentId)}">บันทึกช่วยเหลือนักเรียน</button>
+                        <button class="tiny" data-intervene-student="${esc(st.studentId)}">บันทึกช่วยเหลือ</button>
                       </td>
                     </tr>
                   `).join('')}
@@ -1141,10 +1175,17 @@ function renderTeacherOverviewTab() {
 function renderTeacherGroupsTab() {
   const d = dashboard;
   const s = d.session;
+  const uploadStatusLabels = {
+    FINALIZED: 'ส่งครบ 2 หน้าแล้ว',
+    STAGED_BOTH: 'แนบครบ รอยืนยัน',
+    PARTIAL: 'แนบแล้วบางส่วน',
+    PAPER_FALLBACK: 'ส่งกระดาษจริง',
+    EMPTY: 'ยังไม่แนบภาพ'
+  };
   return `
     <section class="panel" style="margin-bottom:18px">
       <div class="panel-header">
-        <div><h2>บริหารงานกลุ่มใบงาน A และการประเมินเพื่อน</h2><p>กลุ่มเป้าหมาย ${s.groupCount} กลุ่ม · วงรอบประเมินเริ่มต้น G01→G02 ... G0${s.groupCount}→G01</p></div>
+        <div><h2>บริหารงานกลุ่มใบงาน A และการประเมินเพื่อน</h2><p>กลุ่มเป้าหมาย ${s.groupCount} กลุ่ม · วงรอบประเมินเริ่มต้น G01→G02 ... G${String(s.groupCount).padStart(2, '0')}→G01</p></div>
         <div class="actions">
           ${!s.isArchived ? `
             <button class="button" data-action="openRemapPeers">${icon('sliders')} ปรับคู่กลุ่มที่ขาด</button>
@@ -1164,7 +1205,7 @@ function renderTeacherGroupsTab() {
                     ${g.members.length ? g.members.map(m => `${esc(m.displayFirst)} (${m.displayNo})${m.isRepresentative ? ' ★' : ''}`).join('<br>') : '<span class="muted">ยังไม่ลงทะเบียน</span>'}
                   </td>
                   <td>
-                    <span class="pill ${g.uploadStatus === 'FINALIZED' ? 'done' : g.uploadStatus === 'PAPER_FALLBACK' ? 'test' : 'locked'}">${esc(g.uploadStatus)}</span>
+                    <span class="pill ${g.uploadStatus === 'FINALIZED' ? 'done' : g.uploadStatus === 'PAPER_FALLBACK' ? 'test' : 'locked'}">${esc(uploadStatusLabels[g.uploadStatus] || g.uploadStatus)}</span>
                     <div class="muted" style="font-size:11px;margin-top:4px">หน้า 1: ${g.pagesUploaded[0] ? '✓' : '—'} · หน้า 2: ${g.pagesUploaded[1] ? '✓' : '—'}</div>
                     ${g.revisionCount ? `<div style="font-size:11px;color:var(--green)">ภาพหลังแก้ (ครู): ${g.revisionCount}</div>` : ''}
                   </td>
@@ -1257,7 +1298,10 @@ function renderTeacherOutcomesTab() {
           </div>
           <h3 style="margin-top:20px">ข้อความสะท้อนการเรียนรู้ (EXIT-6)</h3>
           <div style="display:grid;gap:8px;margin-top:10px">
-            ${d.students.filter(st => st.nextStep).map(st => `<div class="member-chip"><span><strong>${esc(st.displayFirst)} (${st.rosterNo}):</strong> ${esc(st.nextStep)}</span><small class="muted">${esc(st.selfAssess || '')}</small></div>`).join('') || '<p class="muted" style="font-size:12px">ยังไม่มีข้อความสะท้อนผล</p>'}
+            ${d.students.filter(st => st.nextStep).map(st => {
+              const saLabel = { INDEPENDENT: 'ทำได้ด้วยตนเอง', PARTIAL: 'เข้าใจบางส่วน', NEED_HELP: 'ต้องการคำแนะนำเพิ่มเติม' }[st.selfAssess] || st.selfAssess || '';
+              return `<div class="member-chip"><span><strong>${esc(st.displayFirst)} (${st.rosterNo}):</strong> ${esc(st.nextStep)}</span><small class="muted" style="white-space:nowrap">${esc(saLabel)}</small></div>`;
+            }).join('') || '<p class="muted" style="font-size:12px">ยังไม่มีข้อความสะท้อนผล</p>'}
           </div>
         </div>
       </section>
@@ -1272,7 +1316,7 @@ function renderTeacherRosterTab() {
       <section class="panel">
         <div class="panel-header"><div><h2>ทะเบียนนักเรียนกลาง (ML_Students)</h2><p>นำเข้า CSV/TSV ด้วย Dry-Run Preview ก่อนบันทึกจริง · รักษารหัสนักเรียน 5 หลักรวมเลข 0 นำหน้า</p></div></div>
         <div class="panel-body">
-          <div class="metrics" style="margin-top:0">
+          <div class="metrics" style="margin-top:0;grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
             ${ML_CLASSROOMS_UI.map(c => `<article class="metric"><div class="metric-top">${esc(c.classroom)}</div><div class="metric-number">${counts[c.classroom] || 0}<span>/ ${c.rosterSize}</span></div><p class="metric-note">รายชื่อ active ในทะเบียนกลาง</p></article>`).join('')}
           </div>
           <div class="field-grid" style="margin-bottom:12px">
@@ -1335,7 +1379,6 @@ function renderProjectorView() {
   const p = projection;
   const s = p.session;
   const mode = s.projectorMode || 'STATUS';
-  const simPos = p.predictExpectedPosCm != null && simRightPosCm === 70 ? p.predictExpectedPosCm : simRightPosCm;
   const simInfo = p.predictSpecPublic ? computeBeamSim(p.predictSpecPublic, simRightPosCm) : null;
 
   let stageHtml = '';
@@ -1419,20 +1462,24 @@ function renderProjectorView() {
       ${sel ? `
         <h2 style="color:var(--lime)">ผลงานใบงาน A · กลุ่ม ${esc(sel.groupId)} (ได้รับ ${sel.receivedReviewsCount} ข้อเสนอแนะ · ไม่จัดอันดับดาว)</h2>
         <div class="projection-group-grid">
-          ${[1, 2].map(pg => `<div class="upload-slot" style="background:#0e2e28;border-color:#2b5c50">
-            <strong style="color:#d6e8dc">หน้า ${pg}</strong>
-            <div class="upload-preview-wrap" style="background:#133932;min-height:240px">
-              ${projectorImages['page' + pg] ? `<img src="${projectorImages['page' + pg]}" alt="ผลงานกลุ่ม ${esc(sel.groupId)} หน้า ${pg}">${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}` : '<span style="color:#a7c5b6">กำลังโหลดภาพหรือยังไม่มีภาพ...</span>'}
+          ${[1, 2].map(pg => `<div class="upload-slot" style="background:rgba(15,45,117,0.52);border-color:rgba(125,211,252,0.35)">
+            <strong style="color:#e0f2fe">หน้า ${pg}</strong>
+            <div class="upload-preview-wrap" style="background:rgba(8,30,70,0.68);min-height:240px">
+              ${projectorImages['page' + pg] ? `<img src="${projectorImages['page' + pg]}" alt="ผลงานกลุ่ม ${esc(sel.groupId)} หน้า ${pg}">${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}` : '<span style="color:#93c5fd">กำลังโหลดภาพหรือยังไม่มีภาพ...</span>'}
             </div>
           </div>`).join('')}
         </div>
       ` : '<p class="subline">เลือกกลุ่มด้านบนเพื่อฉายผลงานร่วมกันอภิปราย</p>'}
     `;
   } else {
+    const showTimer = s.phase === 'PRE_OPEN' || s.phase === 'POST_OPEN' || s.phase === 'PREP' || s.phase === 'B_PRACTICE';
+    const fallbackMs = (s.phase === 'POST_OPEN' || s.phase === 'B_PRACTICE') ? (s.postDurationMs || 300000) : (s.preDurationMs || 360000);
     stageHtml = `
       <h1>${esc(s.label)}</h1>
       <p class="subline">${esc(ML_PHASE_META[s.phase]?.label || s.phase)}</p>
-      <div class="huge-time" data-clock>${mlFormatClock(s.phaseDeadline, serverNow, 360000)}</div>
+      ${showTimer
+        ? `<div class="huge-time" data-clock>${mlFormatClock(s.phaseDeadline, serverNow, fallbackMs)}</div>`
+        : `<div style="margin:26px auto 12px"><span class="pill ${s.phase === 'ARCHIVED' ? 'archived' : 'open'}" style="font-size:1.1rem;padding:10px 24px">${esc(ML_PHASE_META[s.phase]?.short || s.phase)}</span></div>`}
       <div class="projection-counts">
         <div><strong>${p.counts.confirmedCount}</strong><span>ยืนยันตัวตนแล้ว</span></div>
         <div><strong>${p.counts.preSubmittedCount}</strong><span>ส่ง Precheck+Predict</span></div>
@@ -1811,10 +1858,7 @@ async function executeConfirmIdentity(overrides = {}) {
       claimToken: res.claimToken,
       student: res.student
     });
-    groupUi.members = [];
-    groupUi.selectedGroupId = '';
-    groupUi.stagedPreviews = [null, null];
-    groupUi.peerImages = [null, null];
+    resetGroupUi();
     loadDrafts();
     lookupPending = null;
     editDisplayOpen = false;
@@ -1909,6 +1953,7 @@ async function openCreateSessionModal() {
     createPreviewSpec = prev.predictSpec;
   } catch { createPreviewSpec = null; }
 
+  const defaultGroupsForRoom = (roomName) => ML_CLASSROOMS_UI.find(c => c.classroom === roomName)?.defaultGroups || 8;
   modal('สร้างรอบกิจกรรมใหม่ (V2)', `
     <form id="createSessionForm">
       <div class="field-grid">
@@ -1932,7 +1977,7 @@ async function openCreateSessionModal() {
       <div class="field-grid">
         <div>
           <label class="field-label" for="csGroups">จำนวนกลุ่ม</label>
-          <input class="field" id="csGroups" type="number" min="2" max="15" value="8" required>
+          <input class="field" id="csGroups" type="number" min="2" max="15" value="${defaultGroupsForRoom(selectedRoom)}" required>
         </div>
         <div>
           <label class="field-label" for="csPredictA">ตำแหน่งตุ้ม 100g ข้อ 4 (cm)</label>
@@ -1977,7 +2022,11 @@ async function openCreateSessionModal() {
       if (box) box.innerHTML = renderPredictDiagram(createPreviewSpec, { dark: false, revealPosCm: createPreviewSpec.expectedPosCm });
     } catch {}
   };
-  $('#csRoom').onchange = updatePreview;
+  $('#csRoom').onchange = () => {
+    const grpIn = $('#csGroups');
+    if (grpIn) grpIn.value = String(defaultGroupsForRoom($('#csRoom').value));
+    updatePreview();
+  };
   $('#csPredictA').onchange = updatePreview;
 
   $('#createSessionForm').onsubmit = async e => {
@@ -2042,6 +2091,9 @@ async function refresh(force = false) {
       render();
     } else if (view === 'projector') {
       projection = await rpc('v2_projection', { sessionId: selectedSessionId });
+      if (force && projection.predictExpectedPosCm != null) {
+        simRightPosCm = projection.predictExpectedPosCm;
+      }
       online = true;
       render();
       if (projection.session.projectorMode === 'GROUP' && projection.selectedGroup?.groupId && projectorImages.groupId !== projection.selectedGroup.groupId) {
@@ -2130,8 +2182,11 @@ function tickClock() {
   if (!activeSess) return;
   const dl = activeSess.phaseDeadline;
   const urgent = Boolean(dl && dl - serverNow() < 30000 && dl > serverNow());
+  const fallbackMs = (activeSess.phase === 'POST_OPEN' || activeSess.phase === 'B_PRACTICE')
+    ? (activeSess.postDurationMs || 300000)
+    : (activeSess.preDurationMs || 360000);
   document.querySelectorAll('[data-clock]').forEach(el => {
-    el.textContent = mlFormatClock(dl, serverNow, activeSess.preDurationMs || 360000);
+    el.textContent = mlFormatClock(dl, serverNow, fallbackMs);
     el.classList.toggle('urgent', urgent);
   });
 }
@@ -2187,7 +2242,7 @@ document.addEventListener('click', async e => {
     const act = activeSessionForRoom(selectedRoom);
     if (act) mlStoreDel(mlClaimKey(act.sessionId));
     studentClaim = null; studentSnap = null; postIdentityConfirmedFor = '';
-    groupUi.members = []; groupUi.selectedGroupId = '';
+    resetGroupUi();
     render();
     return;
   }
@@ -2198,6 +2253,27 @@ document.addEventListener('click', async e => {
   if (simStep) {
     simRightPosCm = Math.max(55, Math.min(95, simRightPosCm + Number(simStep.dataset.simStep)));
     render();
+    return;
+  }
+
+  const loadOwnPageBtn = e.target.closest('[data-load-own-page]');
+  if (loadOwnPageBtn && studentClaim && studentSnap?.group?.myGroup) {
+    const page = Number(loadOwnPageBtn.dataset.loadOwnPage);
+    loadOwnPageBtn.disabled = true;
+    try {
+      const fetched = await rpc('v2_getGroupImage', {
+        sessionId: studentClaim.sessionId,
+        studentId: studentClaim.studentId,
+        claimToken: studentClaim.claimToken,
+        groupId: studentSnap.group.myGroup.groupId,
+        page
+      });
+      groupUi.stagedPreviews[page - 1] = fetched.dataUrl;
+      render();
+    } catch (err) {
+      notify(err.message, true);
+      loadOwnPageBtn.disabled = false;
+    }
     return;
   }
 
@@ -2502,7 +2578,7 @@ document.addEventListener('click', async e => {
       const act = activeSessionForRoom(selectedRoom);
       if (act) mlStoreDel(mlClaimKey(act.sessionId));
       studentClaim = null; studentSnap = null; postIdentityConfirmedFor = '';
-      groupUi.members = []; groupUi.selectedGroupId = '';
+      resetGroupUi();
       render();
     }
     else if (action === 'resetLookup') { lookupPending = null; editDisplayOpen = false; render(); }

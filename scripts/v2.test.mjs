@@ -941,3 +941,27 @@ test('GitHub Pages HTTP bridge: doPost(e) routes api and apiUpload cleanly with 
   const resBad = h.ctx.doPost({ postData: { contents: '{not-json' } });
   assert.equal(JSON.parse(resBad.getContent()).ok, false);
 });
+
+test('Room ม.4/2 (test-on-product): 30 mock students, room normalization 4/2, 8 groups & full lifecycle', () => {
+  const h = createV2Harness();
+  const rooms = h.ok('v2_roomsStatus').rooms;
+  assert.equal(rooms.length, 5);
+  assert.equal(rooms[1].classroom, 'ม.4/2');
+  assert.equal(rooms[1].rosterSize, 30);
+  assert.equal(rooms[1].defaultGroups, 8);
+
+  const roster = setupClass(h, '4/2', 30, 94201);
+  const s = h.tOk('v2_createSession', { room: '4/2', purpose: 'TEST', label: 'ม.4/2 Test-on-Product', predictLeftPosCm: 40 });
+  assert.equal(s.room, 'ม.4/2');
+  assert.equal(s.rosterCount, 30);
+  assert.equal(s.groupCount, 8);
+
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+  const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/2', studentId: roster[0].student_id, deviceId: 'm42-unit-1' });
+  assert.equal(c1.student.room, 'ม.4/2');
+  const snap = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: '94201', claimToken: c1.claimToken });
+  assert.equal(snap.preQuiz.items.length, 3);
+  const proj = h.tOk('v2_projection', { sessionId: s.sessionId });
+  assert.equal(proj.session.preDurationMs, 360000);
+  assert.equal(proj.session.postDurationMs, 300000);
+});

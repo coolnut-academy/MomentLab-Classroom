@@ -5,6 +5,7 @@
 
 const ML_CLASSROOMS_UI = [
   { classroom: 'ม.4/1', rosterSize: 30, defaultGroups: 8 },
+  { classroom: 'ม.4/2', rosterSize: 30, defaultGroups: 8 },
   { classroom: 'ม.4/3', rosterSize: 30, defaultGroups: 8 },
   { classroom: 'ม.4/4', rosterSize: 39, defaultGroups: 10 },
   { classroom: 'ม.4/5', rosterSize: 39, defaultGroups: 10 }

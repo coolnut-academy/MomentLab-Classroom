@@ -13,6 +13,7 @@ var ML_CLAIM_TTL_MS = 21600000;   // 6 hours
 
 var ML_CLASSROOMS = [
   { classroom: 'ม.4/1', rosterSize: 30, defaultGroups: 8, minGroupSize: 3, maxGroupSize: 4 },
+  { classroom: 'ม.4/2', rosterSize: 30, defaultGroups: 8, minGroupSize: 3, maxGroupSize: 4 },
   { classroom: 'ม.4/3', rosterSize: 30, defaultGroups: 8, minGroupSize: 3, maxGroupSize: 4 },
   { classroom: 'ม.4/4', rosterSize: 39, defaultGroups: 10, minGroupSize: 3, maxGroupSize: 5 },
   { classroom: 'ม.4/5', rosterSize: 39, defaultGroups: 10, minGroupSize: 3, maxGroupSize: 5 }
@@ -139,7 +140,7 @@ function mlBangkokDateStr_(ms) {
 function mlNormalizeRoom_(value) {
   if (value == null || value === '') return null;
   var s = String(value).trim();
-  if (/^4\/[1345]$/.test(s)) s = 'ม.' + s;
+  if (/^4\/[12345]$/.test(s)) s = 'ม.' + s;
   for (var i = 0; i < ML_CLASSROOMS.length; i++) {
     if (ML_CLASSROOMS[i].classroom === s) return ML_CLASSROOMS[i];
   }
@@ -317,6 +318,18 @@ function mlReadTab_(book, name) {
   return rows;
 }
 
+function mlFormatTextCols_(sheet, headers, textCols, startRow, numRows) {
+  if (!textCols || !textCols.length || numRows < 1) return;
+  textCols.forEach(function (colName) {
+    var idx = headers.indexOf(colName);
+    if (idx >= 0) {
+      try {
+        sheet.getRange(startRow, idx + 1, numRows, 1).setNumberFormat('@');
+      } catch (e) {}
+    }
+  });
+}
+
 /** Write batch rows to a tab (replaces body rows cleanly in one batch setValues). */
 function mlWriteTabRows_(book, name, expectedHeaders, objects, textCols) {
   var sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
@@ -326,6 +339,7 @@ function mlWriteTabRows_(book, name, expectedHeaders, objects, textCols) {
     sheet.insertRowsAfter(sheet.getMaxRows(), neededRows - sheet.getMaxRows() + 50);
   }
   if (objects.length > 0) {
+    mlFormatTextCols_(sheet, headers, textCols, 2, objects.length);
     var matrix = objects.map(function (obj) {
       return headers.map(function (h) {
         return mlCellForSheet_(Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : null);
@@ -355,6 +369,7 @@ function mlUpsertTabRow_(book, name, expectedHeaders, matchFn, obj, textCols) {
   }
   if (!targetRow) targetRow = Math.max(sheet.getLastRow() + 1, 2);
   if (targetRow > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 100);
+  mlFormatTextCols_(sheet, headers, textCols, targetRow, 1);
   var rowValues = headers.map(function (h) {
     return mlCellForSheet_(Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : null);
   });
@@ -368,6 +383,7 @@ function mlAppendTabRow_(book, name, expectedHeaders, obj, textCols) {
   var headers = mlSheetHeaders_(sheet);
   var targetRow = Math.max(sheet.getLastRow() + 1, 2);
   if (targetRow > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 200);
+  mlFormatTextCols_(sheet, headers, textCols, targetRow, 1);
   var rowValues = headers.map(function (h) {
     return mlCellForSheet_(Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : null);
   });
