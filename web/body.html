@@ -1,6 +1,22 @@
 <div class="workspace">
-<header class="topbar"><a class="brand" id="homeLink" href="#student"><span class="brand-symbol"><svg><use href="#i-mark"/></svg></span><span class="brand-name">MomentCheck<small>พื้นที่เล็ก ๆ ของความเข้าใจ</small></span></a><div class="top-actions"><span class="public-course">ฟิสิกส์ 2 · มัธยมศึกษาปีที่ 4</span><button class="icon-button teacher-entry" id="teacherEntry" title="สำหรับครูผู้สอน" aria-label="เข้าสู่ระบบครูด้วยรหัสลับ"><svg fill="none" stroke="currentColor" stroke-width="1.5"><use href="#i-shield"/></svg></button></div></header>
+<div id="envBanner" class="env-banner hidden" role="status"></div>
+<header class="topbar">
+  <div class="topbar-left">
+    <button class="icon-button hamburger-btn" id="menuToggleBtn" title="เปิดเมนูนำทางและตั้งค่า" aria-label="เปิดเมนู" aria-expanded="false" aria-controls="navDrawer"><svg fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><use href="#i-menu"/></svg></button>
+    <a class="brand" id="homeLink" href="#rooms"><span class="brand-symbol"><svg><use href="#i-mark"/></svg></span><span class="brand-name">Moment Lab Classroom<small>โมเมนต์ของแรง · ฟิสิกส์ 2 ม.4</small></span></a>
+  </div>
+  <div class="top-actions">
+    <span class="public-course">ฟิสิกส์ 2 · สมดุลต่อการหมุน</span>
+    <div class="font-quick-group" role="group" aria-label="ปรับขนาดตัวอักษร">
+      <button class="font-quick-btn" data-font-step="-1" title="ลดขนาดตัวอักษร" aria-label="ลดขนาดตัวอักษร">ก−</button>
+      <button class="font-quick-btn" data-font-step="1" title="เพิ่มขนาดตัวอักษร" aria-label="เพิ่มขนาดตัวอักษร">ก+</button>
+    </div>
+    <button class="icon-button teacher-entry" id="teacherEntry" title="สำหรับครูผู้สอน" aria-label="เข้าสู่ระบบครูผู้สอน"><svg fill="none" stroke="currentColor" stroke-width="1.6"><use href="#i-shield"/></svg></button>
+  </div>
+</header>
 <main class="content" id="app"></main>
 </div>
+<div id="drawerBackdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+<aside id="navDrawer" class="nav-drawer hidden" aria-label="เมนูหลักและการตั้งค่า" aria-hidden="true"><div id="drawerContent"></div></aside>
 <dialog id="modal"><div id="modalBody"></div></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>

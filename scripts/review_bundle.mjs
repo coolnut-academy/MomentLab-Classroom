@@ -1,32 +1,71 @@
-/** Focused check of the actual Code.gs HTML output; no Google calls or student writes. */
-import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
-import {createHash} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
+/**
+ * Focused verification & PRIV-01 audit of Code.gs / fixture bundle HTML output.
+ * Zero Google calls, zero school writes.
+ */
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
-const root=fileURLToPath(new URL('../',import.meta.url));
-const context=vm.createContext({
-  Utilities:{DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},
-    computeDigest:(_algorithm,value)=>Array.from(createHash('sha256').update(String(value)).digest(),b=>b>127?b-256:b)},
-  HtmlService:{createHtmlOutput(html){return {getContent:()=>html,setTitle(){return this;},addMetaTag(){return this;}};}}
+const root = fileURLToPath(new URL('../', import.meta.url));
+const useFixture = process.argv.includes('--fixture');
+const bundlePath = useFixture ? root + '.private/render-review/Code.fixture.gs' : root + 'Code.gs';
+
+const context = vm.createContext({
+  Utilities: {
+    DigestAlgorithm: { SHA_256: 'sha256' },
+    Charset: { UTF_8: 'utf8' },
+    computeDigest: (_algorithm, value) => Array.from(createHash('sha256').update(String(value)).digest(), b => b > 127 ? b - 256 : b)
+  },
+  HtmlService: {
+    createHtmlOutput(html) {
+      return { getContent: () => html, setTitle() { return this; }, addMetaTag() { return this; } };
+    }
+  }
 });
-vm.runInContext(readFileSync(root+'Code.gs','utf8'),context,{timeout:5000});
-const html=context.doGet().getContent();
-const folder=root+'.private/render-review/';mkdirSync(folder,{recursive:true});
-writeFileSync(folder+'actual.html',html,'utf8');
-const expected=readFileSync(root+'index.html','utf8').replace(/const DEPLOYED_URL = [^;]+;/,"const DEPLOYED_URL = ''; ".trimEnd());
-const normalize=value=>value.replace(/\r\n/g,'\n').trimEnd();
-const stats={actualLines:html.split('\n').length,literalSlashN:(html.match(/\\n/g)||[]).length};
-console.log(JSON.stringify(stats));
-if(normalize(html)!==normalize(expected)){
-  const a=normalize(html),b=normalize(expected);let first=0;while(first<a.length&&first<b.length&&a[first]===b[first])first++;
-  console.log(JSON.stringify({first,actual:a.slice(Math.max(0,first-45),first+100),expected:b.slice(Math.max(0,first-45),first+100)}));
+
+vm.runInContext(readFileSync(bundlePath, 'utf8'), context, { timeout: 5000 });
+const html = context.doGet().getContent();
+const folder = root + '.private/render-review/';
+mkdirSync(folder, { recursive: true });
+writeFileSync(folder + 'actual.html', html, 'utf8');
+
+const expected = readFileSync(root + 'index.html', 'utf8')
+  .replace(/const DEPLOYED_URL = [^;]+;/, "const DEPLOYED_URL = '';");
+const normalize = value => value.replace(/\r\n/g, '\n').trimEnd();
+
+assert.equal(normalize(html), normalize(expected), 'Bundled HTML must round-trip cleanly to index.html.');
+
+const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+assert.ok(scripts.length > 0, 'Expected inline frontend script.');
+for (const [index, script] of scripts.entries()) {
+  new vm.Script(script[1], { filename: 'bundled-browser-' + index + '.js' });
 }
-assert.equal(normalize(html),normalize(expected),'Bundled HTML must round-trip to the original page with real line breaks.');
-const scripts=[...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
-assert.ok(scripts.length>0,'Expected the inline application script.');
-for(const [index,script] of scripts.entries())new vm.Script(script[1],{filename:'bundled-browser-'+index+'.js'});
-assert.ok(html.includes('พร้อมแล้ว มาเริ่มกัน'),'Thai entry copy must remain intact.');
-assert.ok(!html.includes(context.TEACHER_SECRET_CODE),'Teacher secret must stay out of HTML.');
-console.log('PASS: Code.gs doGet HTML matches the frontend, browser scripts parse, Thai text survives, teacher secret stays server-side.');
+
+// V2 branding, terminology & privacy checks (PRIV-01)
+assert.ok(html.includes('Moment Lab Classroom'), 'V2 brand name must appear in HTML.');
+assert.ok(html.includes('Precheck + Predict'), 'Menu 1 label must appear.');
+assert.ok(html.includes('งานกลุ่ม'), 'Menu 2 label must appear.');
+assert.ok(html.includes('Postcheck + Exit Ticket'), 'Menu 3 label must appear.');
+assert.ok(html.includes('โมเมนต์ของแรง'), 'Correct Thai physics term must appear.');
+assert.ok(!html.includes('MomentCheck'), 'Stale MomentCheck branding must NOT appear in V2 frontend HTML.');
+assert.ok(!html.includes('ทอร์ก'), 'Forbidden term ทอร์ก must NOT appear in V2 frontend HTML.');
+
+// Strict secret & answer-key leak checks!
+assert.ok(!html.includes(context.TEACHER_SECRET_CODE), 'Teacher secret must stay out of HTML.');
+for (const forbidden of [
+  'MC_SECRET_HASH', 'MC_SECRET_SALT', 'ML_PRIVATE_CONFIG',
+  'CORRECT_ARM', 'EQ_SUM_MOMENTS', 'APP_CORRECT', 'correctCanonicalId',
+  'mlGeneratePreQuiz_', 'mlGeneratePostQuiz_', 'mlGradePre_', 'mlGradePost_'
+]) {
+  assert.ok(!html.includes(forbidden), `Server-only token "${forbidden}" must NOT appear in HTML bundle!`);
+}
+if (context.ML_PRIVATE_CONFIG?.spreadsheetId) {
+  assert.ok(!html.includes(context.ML_PRIVATE_CONFIG.spreadsheetId), 'Spreadsheet ID must NOT appear in HTML.');
+}
+if (context.ML_PRIVATE_CONFIG?.driveFolderId) {
+  assert.ok(!html.includes(context.ML_PRIVATE_CONFIG.driveFolderId), 'Drive folder ID must NOT appear in HTML.');
+}
+
+console.log(`PASS (${useFixture ? 'fixture' : 'production'} bundle): HTML round-trips, JS parses, V2 Thai copy verified, zero stale branding, zero secret/key/ID leaks.`);

@@ -1,0 +1,1722 @@
+/**
+ * Moment Lab Classroom V2.0 — Precheck+Predict, Group Workspace, Peer Review,
+ * Postcheck+Exit Ticket, Paired Outcomes, Sanitized Projection & Exports.
+ */
+
+var ML_MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB hard cap per worksheet page
+var ML_ALLOWED_IMAGE_MIMES = ['image/jpeg', 'image/webp', 'image/png'];
+
+function mlShortId_() {
+  return Utilities.getUuid().replace(/-/g, '').slice(0, 12).toUpperCase();
+}
+
+function mlRound1_(num) {
+  return Math.round(num * 10) / 10;
+}
+
+/** Student snapshot — returns ONLY data permitted for the current server phase, zero answer keys. */
+function mlStudentSnapshot_(book, data) {
+  var auth = mlRequireStudentClaim_(book, data, true);
+  var s = auth.session;
+  var row = auth.row;
+  var now = mlNow_();
+  var eff = mlEffectivePhase_(s, now);
+  var rosterNo = Number(row.roster_no);
+
+  var out = {
+    session: mlPublicSessionView_(s, false),
+    student: {
+      studentId: String(row.student_id),
+      displayFirst: String(row.display_first || row.roster_first || ''),
+      displayLast: String(row.display_last || row.roster_last || ''),
+      displayNo: Number(row.display_no != null ? row.display_no : row.roster_no),
+      room: s.room
+    },
+    preReceipt: row.pre_receipt ? {
+      receipt: String(row.pre_receipt),
+      submittedAtServer: mlParseNullableNum_(row.pre_submitted_at),
+      sessionId: s.session_id,
+      source: row.pre_source || 'digital'
+    } : null,
+    postReceipt: row.post_receipt ? {
+      receipt: String(row.post_receipt),
+      submittedAtServer: mlParseNullableNum_(row.post_submitted_at),
+      sessionId: s.session_id,
+      source: row.post_source || 'digital'
+    } : null,
+    preQuiz: null,
+    postQuiz: null,
+    group: null
+  };
+
+  if (eff === 'PRE_OPEN' && !row.pre_receipt) {
+    var fullPre = mlGeneratePreQuiz_(s, String(row.student_id), rosterNo);
+    var unlocked = !s.config.splitPredictGate || Boolean(s.config.predictUnlocked);
+    out.preQuiz = mlPublicPreQuizPayload_(fullPre, unlocked);
+  }
+
+  if (eff === 'POST_OPEN' && !row.post_receipt) {
+    var fullPost = mlGeneratePostQuiz_(s, String(row.student_id), rosterNo);
+    out.postQuiz = mlPublicPostQuizPayload_(fullPost);
+  }
+
+  // Group workspace context (minimal, no names of unrelated students)
+  if (['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0) {
+    out.group = mlStudentGroupContext_(book, s, String(row.student_id), eff);
+  }
+
+  return out;
+}
+
+/** Submit Precheck (Q1–Q3) + Predict (Q4) atomically with idempotency and server grading. */
+function mlSubmitPre_(book, data) {
+  var auth = mlRequireStudentClaim_(book, data, true);
+  var s = auth.session;
+  var row = auth.row;
+  var respTab = auth.respTab;
+
+  var submissionKey = mlCleanText_(data.submissionKey || '', 100);
+  if (!/^[a-zA-Z0-9_-]{16,100}$/.test(submissionKey)) fail_('INVALID_REQUEST');
+
+  var rosterNo = Number(row.roster_no);
+  var fullQuiz = mlGeneratePreQuiz_(s, String(row.student_id), rosterNo);
+  var allowPartial = Boolean(data.allowPartial);
+  var resolved = mlResolveCanonicalAnswers_(fullQuiz, data.answers, allowPartial);
+
+  var predictPos = null;
+  if (data.predictPositionCm !== null && data.predictPositionCm !== undefined && data.predictPositionCm !== '') {
+    predictPos = Number(data.predictPositionCm);
+    if (!Number.isFinite(predictPos) || predictPos < 0 || predictPos > 100) fail_('INVALID_ANSWERS');
+    predictPos = Math.round(predictPos * 10) / 10;
+  } else if (!allowPartial) {
+    fail_('INVALID_ANSWERS');
+  }
+  var predictReason = mlCleanText_(data.predictReason || '', 300);
+  if (!allowPartial && !predictReason) fail_('INVALID_ANSWERS');
+
+  var normalizedPayload = {
+    opaque: resolved.opaque,
+    canonical: resolved.canonical,
+    predictPositionCm: predictPos,
+    predictReason: predictReason
+  };
+
+  // Idempotent retry check works even after PRE_CLOSED / deadline passed!
+  if (row.pre_receipt) {
+    var prevAns = mlParseJsonSafe_(row.pre_answers_json, {});
+    var prevPos = mlParseNullableNum_(row.predict_position_cm);
+    var prevReason = String(row.predict_reason || '');
+    var sameKey = String(row.pre_submission_key || '') === submissionKey;
+    var sameAns = JSON.stringify(prevAns.canonical || {}) === JSON.stringify(resolved.canonical)
+      && prevPos === predictPos
+      && prevReason === predictReason;
+    if (sameKey && sameAns) {
+      return {
+        accepted: true,
+        idempotent: true,
+        receipt: String(row.pre_receipt),
+        submittedAtServer: mlParseNullableNum_(row.pre_submitted_at),
+        sessionId: s.session_id
+      };
+    }
+    fail_('SUBMISSION_CONFLICT');
+  }
+
+  // Enforce active session + live phase + server deadline
+  var active = mlGetActiveSession_(book);
+  if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
+  var now = mlNow_();
+  if (s.phase !== 'PRE_OPEN') fail_('NOT_OPEN');
+  if (s.phase_deadline && now >= s.phase_deadline) fail_('DEADLINE_PASSED');
+  if (s.config.splitPredictGate && !s.config.predictUnlocked) fail_('PREDICT_LOCKED');
+
+  var graded = mlGradePre_(fullQuiz, resolved.canonical);
+  var receipt = 'PRE-' + mlShortId_();
+
+  row.pre_item_version = fullQuiz.version;
+  row.pre_parameters_json = JSON.stringify({
+    rosterNo: rosterNo,
+    items: fullQuiz.items.map(function (it) {
+      return { questionId: it.questionId, params: it.params, choiceOrder: it.choices.map(function (c) { return c.canonicalId; }) };
+    })
+  });
+  row.pre_answers_json = JSON.stringify({ opaque: normalizedPayload.opaque, canonical: normalizedPayload.canonical });
+  row.pre_correct_q1 = graded.pre_correct_q1;
+  row.pre_correct_q2 = graded.pre_correct_q2;
+  row.pre_correct_q3 = graded.pre_correct_q3;
+  row.pre_raw_score = graded.pre_raw_score;
+  row.pre_submitted_at = now;
+  row.pre_receipt = receipt;
+  row.pre_submission_key = submissionKey;
+  row.predict_position_cm = predictPos;
+  row.predict_reason = predictReason;
+  row.predict_spec_id = fullQuiz.predict.specId;
+  row.pre_source = allowPartial ? 'digital_partial' : 'digital';
+  row.attendance_status = 'PRESENT';
+  row.attempt_status = allowPartial ? 'PRE_PARTIAL' : 'PRE_SUBMITTED';
+  row.updated_at = mlIso_(now);
+
+  mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, row, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
+  SpreadsheetApp.flush();
+
+  // Verify persistence readback before acknowledging receipt
+  var verifyRows = mlReadTab_(book, respTab);
+  var confirmed = null;
+  for (var i = 0; i < verifyRows.length; i++) {
+    if (String(verifyRows[i].student_id) === String(row.student_id)) { confirmed = verifyRows[i]; break; }
+  }
+  if (!confirmed || String(confirmed.pre_receipt) !== receipt) fail_('STORAGE_UNCONFIRMED');
+
+  mlAudit_(book, s.session_id, 'student', 'SUBMIT_PRE', String(row.student_id), { receipt: receipt, source: row.pre_source });
+  return {
+    accepted: true,
+    receipt: receipt,
+    submittedAtServer: now,
+    sessionId: s.session_id
+  };
+}
+
+/** Submit Postcheck (Q1–Q4) + Exit Ticket (5–6) atomically with idempotency and server grading. */
+function mlSubmitPost_(book, data) {
+  var auth = mlRequireStudentClaim_(book, data, true);
+  var s = auth.session;
+  var row = auth.row;
+  var respTab = auth.respTab;
+
+  var submissionKey = mlCleanText_(data.submissionKey || '', 100);
+  if (!/^[a-zA-Z0-9_-]{16,100}$/.test(submissionKey)) fail_('INVALID_REQUEST');
+
+  var rosterNo = Number(row.roster_no);
+  var fullQuiz = mlGeneratePostQuiz_(s, String(row.student_id), rosterNo);
+  var allowPartial = Boolean(data.allowPartial);
+  var resolved = mlResolveCanonicalAnswers_(fullQuiz, data.answers, allowPartial);
+
+  var selfAssess = data.selfAssess ? String(data.selfAssess).trim() : null;
+  var validSelf = ML_SELF_ASSESS_OPTIONS.map(function (o) { return o.id; });
+  if (selfAssess) {
+    if (validSelf.indexOf(selfAssess) < 0) fail_('INVALID_ANSWERS');
+  } else if (!allowPartial) {
+    fail_('INVALID_ANSWERS');
+  }
+  var nextStep = mlCleanText_(data.nextStep || '', 140);
+  if (!allowPartial && !nextStep) fail_('INVALID_ANSWERS');
+
+  // Idempotent retry check works even after POST_CLOSED!
+  if (row.post_receipt) {
+    var prevAns = mlParseJsonSafe_(row.post_answers_json, {});
+    var sameKey = String(row.post_submission_key || '') === submissionKey;
+    var sameAns = JSON.stringify(prevAns.canonical || {}) === JSON.stringify(resolved.canonical)
+      && String(row.self_assess || '') === String(selfAssess || '')
+      && String(row.next_step || '') === nextStep;
+    if (sameKey && sameAns) {
+      return {
+        accepted: true,
+        idempotent: true,
+        receipt: String(row.post_receipt),
+        submittedAtServer: mlParseNullableNum_(row.post_submitted_at),
+        sessionId: s.session_id
+      };
+    }
+    fail_('SUBMISSION_CONFLICT');
+  }
+
+  var active = mlGetActiveSession_(book);
+  if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
+  var now = mlNow_();
+  if (s.phase !== 'POST_OPEN') fail_('NOT_OPEN');
+  if (s.phase_deadline && now >= s.phase_deadline) fail_('DEADLINE_PASSED');
+
+  var graded = mlGradePost_(fullQuiz, resolved.canonical);
+  var receipt = 'POST-' + mlShortId_();
+
+  row.post_item_version = fullQuiz.version;
+  row.post_parameters_json = JSON.stringify({
+    rosterNo: rosterNo,
+    items: fullQuiz.items.map(function (it) {
+      return { questionId: it.questionId, params: it.params, choiceOrder: it.choices.map(function (c) { return c.canonicalId; }) };
+    })
+  });
+  row.post_answers_json = JSON.stringify({ opaque: resolved.opaque, canonical: resolved.canonical });
+  row.post_correct_q1 = graded.post_correct_q1;
+  row.post_correct_q2 = graded.post_correct_q2;
+  row.post_correct_q3 = graded.post_correct_q3;
+  row.post_correct_q4 = graded.post_correct_q4;
+  row.post_raw_score = graded.post_raw_score;
+  row.post_submitted_at = now;
+  row.post_receipt = receipt;
+  row.post_submission_key = submissionKey;
+  row.self_assess = selfAssess;
+  row.next_step = nextStep;
+  row.post_source = allowPartial ? 'digital_partial' : 'digital';
+  row.attendance_status = 'PRESENT';
+  row.attempt_status = allowPartial ? 'POST_PARTIAL' : 'POST_SUBMITTED';
+  row.updated_at = mlIso_(now);
+
+  mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, row, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
+  SpreadsheetApp.flush();
+
+  var verifyRows = mlReadTab_(book, respTab);
+  var confirmed = null;
+  for (var i = 0; i < verifyRows.length; i++) {
+    if (String(verifyRows[i].student_id) === String(row.student_id)) { confirmed = verifyRows[i]; break; }
+  }
+  if (!confirmed || String(confirmed.post_receipt) !== receipt) fail_('STORAGE_UNCONFIRMED');
+
+  mlAudit_(book, s.session_id, 'student', 'SUBMIT_POST', String(row.student_id), { receipt: receipt, source: row.post_source });
+  return {
+    accepted: true,
+    receipt: receipt,
+    submittedAtServer: now,
+    sessionId: s.session_id
+  };
+}
+
+// ============================================================================
+// PHASE 3 — GROUP WORKSPACE, PRIVATE IMAGE UPLOAD & PEER ASSESSMENT
+// ============================================================================
+
+function mlHydrateGroup_(row) {
+  var memberIds = mlParseJsonSafe_(row.member_ids_json, []);
+  var memberDisplay = mlParseJsonSafe_(row.member_display_snapshot_json, []);
+  var preFiles = mlParseJsonSafe_(row.pre_revision_file_ids_json, [null, null]);
+  var preMeta = mlParseJsonSafe_(row.pre_revision_meta_json, [null, null]);
+  var revFiles = mlParseJsonSafe_(row.revision_file_ids_json, []);
+  return {
+    _row: row._row,
+    session_id: String(row.session_id || ''),
+    group_id: String(row.group_id || ''),
+    group_no: Number(row.group_no || 0),
+    representative_student_id: row.representative_student_id ? String(row.representative_student_id) : null,
+    member_ids: Array.isArray(memberIds) ? memberIds.map(String) : [],
+    member_display_snapshot: Array.isArray(memberDisplay) ? memberDisplay : [],
+    target_group_id: row.target_group_id ? String(row.target_group_id) : null,
+    registration_status: String(row.registration_status || 'OPEN'),
+    pre_revision_file_ids: Array.isArray(preFiles) && preFiles.length === 2 ? preFiles : [null, null],
+    pre_revision_meta: Array.isArray(preMeta) && preMeta.length === 2 ? preMeta : [null, null],
+    uploaded_at: mlParseNullableNum_(row.uploaded_at),
+    receipt: row.receipt ? String(row.receipt) : null,
+    upload_status: String(row.upload_status || 'EMPTY'),
+    revision_file_ids: Array.isArray(revFiles) ? revFiles : [],
+    teacher_note: row.teacher_note ? String(row.teacher_note) : null,
+    source: row.source ? String(row.source) : null,
+    updated_at: row.updated_at || ''
+  };
+}
+
+function mlGroupToRow_(g) {
+  return {
+    _row: g._row,
+    session_id: g.session_id,
+    group_id: g.group_id,
+    group_no: g.group_no,
+    representative_student_id: g.representative_student_id,
+    member_ids_json: JSON.stringify(g.member_ids || []),
+    member_display_snapshot_json: JSON.stringify(g.member_display_snapshot || []),
+    target_group_id: g.target_group_id,
+    registration_status: g.registration_status,
+    pre_revision_file_ids_json: JSON.stringify(g.pre_revision_file_ids || [null, null]),
+    pre_revision_meta_json: JSON.stringify(g.pre_revision_meta || [null, null]),
+    uploaded_at: g.uploaded_at,
+    receipt: g.receipt,
+    upload_status: g.upload_status,
+    revision_file_ids_json: JSON.stringify(g.revision_file_ids || []),
+    teacher_note: g.teacher_note,
+    source: g.source,
+    updated_at: mlIso_()
+  };
+}
+
+function mlFindStudentGroup_(groups, studentId) {
+  var sid = String(studentId);
+  for (var i = 0; i < groups.length; i++) {
+    if (groups[i].member_ids.indexOf(sid) >= 0 || groups[i].representative_student_id === sid) {
+      return groups[i];
+    }
+  }
+  return null;
+}
+
+function mlStudentGroupContext_(book, s, studentId, eff) {
+  var grpRows = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
+  var revRows = mlReadTab_(book, mlRoundTabName_(s, 'Reviews'));
+  var myGroup = mlFindStudentGroup_(grpRows, studentId);
+
+  var slots = grpRows.map(function (g) {
+    return {
+      groupId: g.group_id,
+      groupNo: g.group_no,
+      registrationStatus: g.registration_status,
+      memberCount: g.member_ids.length,
+      uploadStatus: g.upload_status,
+      isMine: myGroup ? g.group_id === myGroup.group_id : false
+    };
+  });
+
+  var assignedPeer = null;
+  var mySubmittedReview = null;
+  var receivedFeedback = [];
+
+  if (myGroup && myGroup.target_group_id) {
+    var target = grpRows.filter(function (g) { return g.group_id === myGroup.target_group_id; })[0];
+    if (target) {
+      assignedPeer = {
+        targetGroupId: target.group_id,
+        uploadStatus: target.upload_status,
+        hasPage1: Boolean(target.pre_revision_file_ids[0]),
+        hasPage2: Boolean(target.pre_revision_file_ids[1]),
+        source: target.source
+      };
+    }
+    var submitted = revRows.filter(function (r) {
+      return String(r.from_group_id) === myGroup.group_id && String(r.to_group_id) === myGroup.target_group_id && String(r.status) === 'SUBMITTED';
+    })[0];
+    if (submitted) {
+      mySubmittedReview = {
+        reviewId: String(submitted.review_id),
+        toGroupId: String(submitted.to_group_id),
+        stars: Number(submitted.stars),
+        comment: String(submitted.comment || ''),
+        receipt: String(submitted.receipt || ''),
+        submittedAt: mlParseNullableNum_(submitted.submitted_at)
+      };
+    }
+  }
+
+  // Feedback visible to receiving group ONLY after peer review closes (GROUP_DISCUSS or later)
+  if (myGroup && ['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0) {
+    receivedFeedback = revRows
+      .filter(function (r) { return String(r.to_group_id) === myGroup.group_id && String(r.status) === 'SUBMITTED'; })
+      .map(function (r) {
+        return {
+          reviewId: String(r.review_id),
+          fromGroupId: String(r.from_group_id),
+          stars: Number(r.stars),
+          comment: String(r.comment || ''),
+          submittedAt: mlParseNullableNum_(r.submitted_at),
+          source: String(r.source || 'digital')
+        };
+      });
+  }
+
+  return {
+    minGroupSize: s.config.minGroupSize || 3,
+    maxGroupSize: s.config.maxGroupSize || 4,
+    optionalExtraReviews: Boolean(s.config.optionalExtraReviews),
+    slots: slots,
+    myGroup: myGroup ? {
+      groupId: myGroup.group_id,
+      groupNo: myGroup.group_no,
+      isRepresentative: myGroup.representative_student_id === String(studentId),
+      representativeStudentId: myGroup.representative_student_id,
+      members: myGroup.member_display_snapshot,
+      targetGroupId: myGroup.target_group_id,
+      registrationStatus: myGroup.registration_status,
+      uploadStatus: myGroup.upload_status,
+      pagesUploaded: [Boolean(myGroup.pre_revision_file_ids[0]), Boolean(myGroup.pre_revision_file_ids[1])],
+      pageMeta: myGroup.pre_revision_meta,
+      receipt: myGroup.receipt,
+      uploadedAt: myGroup.uploaded_at,
+      source: myGroup.source
+    } : null,
+    assignedPeer: assignedPeer,
+    mySubmittedReview: mySubmittedReview,
+    receivedFeedback: receivedFeedback
+  };
+}
+
+/** Lookup one teammate by 5-digit ID strictly within same active session & room (rate limited). */
+function mlLookupPeerMember_(book, data) {
+  var auth = mlRequireStudentClaim_(book, data, false);
+  var s = auth.session;
+  var eff = mlEffectivePhase_(s);
+  if (eff !== 'GROUP_REGISTER' && eff !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+  mlRateLimit_('peer_lookup', String(auth.row.student_id) + ':' + mlCleanText_(data.deviceId || '', 64), 30, 60);
+
+  var targetId = mlValidateStudentId_(data.memberStudentId);
+  var found = null;
+  for (var i = 0; i < auth.rows.length; i++) {
+    if (String(auth.rows[i].student_id) === targetId) { found = auth.rows[i]; break; }
+  }
+  if (!found || String(found.roster_status || 'ACTIVE') !== 'ACTIVE') fail_('INVALID_STUDENT');
+
+  var groups = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
+  var existingGroup = mlFindStudentGroup_(groups, targetId);
+
+  return {
+    studentId: targetId,
+    displayFirst: String(found.display_first || found.roster_first || ''),
+    displayLast: String(found.display_last || found.roster_last || ''),
+    displayNo: Number(found.display_no != null ? found.display_no : found.roster_no),
+    alreadyInGroupId: existingGroup ? existingGroup.group_id : null
+  };
+}
+
+/** Register group members (idempotent for same representative before finalization; unique member per round). */
+function mlRegisterGroup_(book, data) {
+  var auth = mlRequireStudentClaim_(book, data, false);
+  var s = auth.session;
+  var repId = String(auth.row.student_id);
+  var eff = mlEffectivePhase_(s);
+  if (eff !== 'GROUP_REGISTER' && eff !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+
+  var groupId = mlCleanText_(data.groupId || '', 16).toUpperCase();
+  var grpTab = mlRoundTabName_(s, 'Groups');
+  var groups = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+  var target = groups.filter(function (g) { return g.group_id === groupId; })[0];
+  if (!target) fail_('INVALID_GROUP');
+  if (target.upload_status === 'FINALIZED' || target.registration_status === 'FINALIZED') fail_('GROUP_LOCKED');
+  if (target.representative_student_id && target.representative_student_id !== repId) fail_('GROUP_TAKEN');
+
+  var rawMembers = Array.isArray(data.memberIds) ? data.memberIds : [];
+  var uniqueMembers = [];
+  var seen = {};
+  rawMembers.forEach(function (id) {
+    var clean = mlValidateStudentId_(id);
+    if (!seen[clean]) {
+      seen[clean] = true;
+      uniqueMembers.push(clean);
+    }
+  });
+  if (uniqueMembers.indexOf(repId) < 0) fail_('REP_MUST_BE_MEMBER');
+
+  var maxGroupSize = Number(s.config.maxGroupSize || 4);
+  if (uniqueMembers.length < 1 || uniqueMembers.length > maxGroupSize) fail_('INVALID_GROUP_SIZE');
+
+  // Verify every member belongs to this exact session's active roster snapshot
+  var respById = {};
+  auth.rows.forEach(function (r) { respById[String(r.student_id)] = r; });
+  uniqueMembers.forEach(function (sid) {
+    var r = respById[sid];
+    if (!r || String(r.roster_status || 'ACTIVE') !== 'ACTIVE') fail_('INVALID_STUDENT');
+  });
+
+  // Verify no member already belongs to another group in this round
+  groups.forEach(function (g) {
+    if (g.group_id === groupId) return;
+    uniqueMembers.forEach(function (sid) {
+      if (g.member_ids.indexOf(sid) >= 0 || g.representative_student_id === sid) {
+        fail_('DUPLICATE_GROUP_MEMBER');
+      }
+    });
+  });
+
+  var overrides = (data.displayOverrides && typeof data.displayOverrides === 'object') ? data.displayOverrides : {};
+  var roomObj = mlRequireRoom_(s.room);
+  var snapshot = uniqueMembers.map(function (sid) {
+    var r = respById[sid];
+    var ov = overrides[sid] || {};
+    var df = ov.displayFirst ? mlCleanText_(ov.displayFirst, 80) : String(r.display_first || r.roster_first || '');
+    var dl = ov.displayLast ? mlCleanText_(ov.displayLast, 80) : String(r.display_last || r.roster_last || '');
+    var dn = ov.displayNo != null && ov.displayNo !== '' ? Number(ov.displayNo) : Number(r.display_no != null ? r.display_no : r.roster_no);
+    if (!Number.isInteger(dn) || dn < 1 || dn > roomObj.rosterSize) dn = Number(r.roster_no);
+    return {
+      studentId: sid,
+      displayFirst: df,
+      displayLast: dl,
+      displayNo: dn,
+      isRepresentative: sid === repId
+    };
+  });
+
+  target.representative_student_id = repId;
+  target.member_ids = uniqueMembers;
+  target.member_display_snapshot = snapshot;
+  target.registration_status = 'REGISTERED';
+  target.updated_at = mlIso_();
+
+  mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+  mlAudit_(book, s.session_id, 'student', 'REGISTER_GROUP', groupId, { rep: repId, count: uniqueMembers.length });
+  SpreadsheetApp.flush();
+
+  return mlStudentGroupContext_(book, s, repId, eff);
+}
+
+/** Teacher override to resolve duplicate/wrong group membership before finalization (audited). */
+function mlTeacherUpdateGroup_(book, data) {
+  var s = mlResolveTeacherSession_(book, data.sessionId);
+  if (mlEffectivePhase_(s) === 'ARCHIVED') fail_('SESSION_ARCHIVED');
+  var groupId = mlCleanText_(data.groupId || '', 16).toUpperCase();
+  var grpTab = mlRoundTabName_(s, 'Groups');
+  var groups = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+  var target = groups.filter(function (g) { return g.group_id === groupId; })[0];
+  if (!target) fail_('INVALID_GROUP');
+
+  if (data.clearMembers === true) {
+    if (target.upload_status === 'FINALIZED') fail_('GROUP_LOCKED');
+    target.representative_student_id = null;
+    target.member_ids = [];
+    target.member_display_snapshot = [];
+    target.registration_status = 'OPEN';
+  } else if (Array.isArray(data.memberIds)) {
+    var respRows = mlReadTab_(book, mlRoundTabName_(s, 'Responses'));
+    var respById = {};
+    respRows.forEach(function (r) { respById[String(r.student_id)] = r; });
+    var unique = [];
+    var seen = {};
+    data.memberIds.forEach(function (id) {
+      var sid = mlValidateStudentId_(id);
+      if (!respById[sid]) fail_('INVALID_STUDENT');
+      if (!seen[sid]) { seen[sid] = true; unique.push(sid); }
+    });
+    // Remove reassigned members from other non-finalized groups cleanly
+    groups.forEach(function (g) {
+      if (g.group_id === groupId) return;
+      var overlap = g.member_ids.filter(function (id) { return unique.indexOf(id) >= 0; });
+      if (overlap.length) {
+        if (g.upload_status === 'FINALIZED') fail_('GROUP_LOCKED');
+        g.member_ids = g.member_ids.filter(function (id) { return unique.indexOf(id) < 0; });
+        g.member_display_snapshot = g.member_display_snapshot.filter(function (m) { return unique.indexOf(m.studentId) < 0; });
+        if (g.representative_student_id && unique.indexOf(g.representative_student_id) >= 0) {
+          g.representative_student_id = g.member_ids[0] || null;
+        }
+        if (!g.member_ids.length) g.registration_status = 'OPEN';
+        mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(g), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+      }
+    });
+    var repId = data.representativeStudentId ? mlValidateStudentId_(data.representativeStudentId) : (unique[0] || null);
+    if (repId && unique.indexOf(repId) < 0) fail_('REP_MUST_BE_MEMBER');
+    target.representative_student_id = repId;
+    target.member_ids = unique;
+    target.member_display_snapshot = unique.map(function (sid) {
+      var r = respById[sid];
+      return {
+        studentId: sid,
+        displayFirst: String(r.display_first || r.roster_first || ''),
+        displayLast: String(r.display_last || r.roster_last || ''),
+        displayNo: Number(r.display_no != null ? r.display_no : r.roster_no),
+        isRepresentative: sid === repId
+      };
+    });
+    target.registration_status = unique.length ? 'REGISTERED' : 'OPEN';
+  }
+  if (data.teacherNote !== undefined) {
+    target.teacher_note = mlCleanText_(data.teacherNote, 300) || null;
+  }
+  mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+  mlAudit_(book, s.session_id, 'teacher', 'TEACHER_UPDATE_GROUP', groupId, { count: target.member_ids.length });
+  SpreadsheetApp.flush();
+  return target;
+}
+
+/** Validate base64 image payload, MIME allowlist, size cap (<=2MB), and magic bytes (OUTSIDE script lock). */
+function mlValidateImagePayload_(data) {
+  var mimeType = String(data && data.mimeType || '').trim().toLowerCase();
+  if (ML_ALLOWED_IMAGE_MIMES.indexOf(mimeType) < 0) fail_('INVALID_IMAGE');
+  var b64 = String(data && data.base64Data || '').trim();
+  var commaIdx = b64.indexOf(',');
+  if (b64.indexOf('data:') === 0 && commaIdx >= 0) b64 = b64.slice(commaIdx + 1);
+  if (!b64 || b64.length > 3200000 || !/^[A-Za-z0-9+/=\r\n]+$/.test(b64)) fail_('INVALID_IMAGE');
+
+  var bytes = Utilities.base64Decode(b64);
+  if (!bytes || bytes.length < 16 || bytes.length > ML_MAX_IMAGE_BYTES) fail_('IMAGE_TOO_LARGE');
+
+  // Convert signed Java/GAS bytes to unsigned 0..255
+  var u = bytes.slice(0, 16).map(function (b) { return (b + 256) % 256; });
+  var isJpeg = u[0] === 0xFF && u[1] === 0xD8 && u[2] === 0xFF;
+  var isPng = u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4E && u[3] === 0x47 && u[4] === 0x0D && u[5] === 0x0A && u[6] === 0x1A && u[7] === 0x0A;
+  var isWebp = u[0] === 0x52 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x46 && u[8] === 0x57 && u[9] === 0x45 && u[10] === 0x42 && u[11] === 0x50;
+
+  if ((mimeType === 'image/jpeg' && !isJpeg) ||
+      (mimeType === 'image/png' && !isPng) ||
+      (mimeType === 'image/webp' && !isWebp)) {
+    fail_('INVALID_IMAGE');
+  }
+
+  var ext = mimeType === 'image/jpeg' ? 'jpg' : (mimeType === 'image/png' ? 'png' : 'webp');
+  return {
+    bytes: bytes,
+    mimeType: mimeType,
+    ext: ext,
+    sizeBytes: bytes.length,
+    sha256: digest_(b64.slice(0, 4096) + ':' + bytes.length)
+  };
+}
+
+/** Get or create private round folder under school Drive root (NEVER sets public sharing). */
+function mlEnsureRoundDriveFolder_(book, session) {
+  if (session.drive_folder_id) {
+    try { return DriveApp.getFolderById(session.drive_folder_id); } catch (e) {}
+  }
+  var root = mlDriveRoot_();
+  var folderName = session.tab_name + '_' + mlRoomSafe_(session.room);
+  var it = root.getFoldersByName(folderName);
+  var folder = it.hasNext() ? it.next() : root.createFolder(folderName);
+  session.drive_folder_id = folder.getId();
+  return folder;
+}
+
+/**
+ * Upload one Worksheet A page (page 1 or 2) WITHOUT holding LockService during Drive I/O.
+ * Acquires lock ONLY for brief metadata validation & atomic sheet commit.
+ */
+function mlUploadGroupPage_(book, data, isTeacher) {
+  var kind = data.kind === 'revision' ? 'revision' : 'pre';
+  if (kind === 'revision' && !isTeacher) fail_('TEACHER_DENIED');
+
+  var page = Number(data.page);
+  if (page !== 1 && page !== 2) fail_('INVALID_REQUEST');
+  var uploadKey = mlCleanText_(data.uploadKey || ('upl-' + mlShortId_() + mlShortId_()), 100);
+  if (!/^[a-zA-Z0-9_-]{8,100}$/.test(uploadKey)) fail_('INVALID_REQUEST');
+
+  // 1. Pre-check auth, phase, group ownership & image magic bytes OUTSIDE lock
+  var s, groupId, actorId, actorRole;
+  if (isTeacher) {
+    s = mlResolveTeacherSession_(book, data.sessionId);
+    groupId = mlCleanText_(data.groupId || '', 16).toUpperCase();
+    actorId = 'teacher';
+    actorRole = 'teacher';
+  } else {
+    var auth = mlRequireStudentClaim_(book, data, false);
+    s = auth.session;
+    if (mlEffectivePhase_(s) !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+    var groupsPre = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
+    var myGroupPre = mlFindStudentGroup_(groupsPre, String(auth.row.student_id));
+    if (!myGroupPre) fail_('GROUP_NOT_REGISTERED');
+    if (data.groupId && String(data.groupId).toUpperCase() !== myGroupPre.group_id) fail_('ACCESS_DENIED');
+    if (myGroupPre.upload_status === 'FINALIZED') fail_('GROUP_LOCKED');
+    groupId = myGroupPre.group_id;
+    actorId = String(auth.row.student_id);
+    actorRole = 'student';
+  }
+
+  var parsedImg = mlValidateImagePayload_(data);
+
+  // 2. Write private file to Drive OUTSIDE script lock (no student names in filename, no public link!)
+  var folder = mlEnsureRoundDriveFolder_(book, s);
+  var fileName = s.tab_name + '_' + groupId + '_P' + page + '_' + kind + '_' + mlShortId_() + '.' + parsedImg.ext;
+  var blob = Utilities.newBlob(parsedImg.bytes, parsedImg.mimeType, fileName);
+  var createdFile = folder.createFile(blob);
+  var fileId = createdFile.getId();
+
+  // 3. Brief critical section under Script Lock: re-validate phase + idempotency + commit Sheet row
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) {
+    try { createdFile.setTrashed(true); } catch (e) {}
+    fail_('BUSY');
+  }
+  try {
+    var freshSession = mlFindSession_(book, s.session_id);
+    if (!freshSession) fail_('SESSION_CHANGED');
+    if (!isTeacher) {
+      var active = mlGetActiveSession_(book);
+      if (!active || active.session_id !== freshSession.session_id) fail_('SESSION_CHANGED');
+      if (mlEffectivePhase_(freshSession) !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+    }
+    if (!freshSession.drive_folder_id && s.drive_folder_id) {
+      freshSession.drive_folder_id = s.drive_folder_id;
+      mlUpsertTabRow_(book, ML_TABS.sessions, ML_HEADERS.sessions, function (r) {
+        return String(r.session_id) === freshSession.session_id;
+      }, mlSessionToRow_(freshSession), ['session_id', 'label', 'room', 'tab_name', 'join_pin']);
+    }
+
+    var grpTab = mlRoundTabName_(freshSession, 'Groups');
+    var groups = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+    var target = groups.filter(function (g) { return g.group_id === groupId; })[0];
+    if (!target) fail_('INVALID_GROUP');
+
+    var now = mlNow_();
+    if (kind === 'pre') {
+      // Idempotency check BEFORE locked check so retry with same uploadKey succeeds cleanly
+      var prevMeta = target.pre_revision_meta[page - 1];
+      if (prevMeta && prevMeta.uploadKey === uploadKey) {
+        try { createdFile.setTrashed(true); } catch (e) {}
+        return {
+          uploaded: true,
+          idempotent: true,
+          groupId: groupId,
+          page: page,
+          fileId: target.pre_revision_file_ids[page - 1],
+          uploadStatus: target.upload_status
+        };
+      }
+      if (target.upload_status === 'FINALIZED') fail_('GROUP_LOCKED');
+
+      // Replace previous UNFINALIZED staging image safely (trash superseded draft file)
+      var oldStagedId = target.pre_revision_file_ids[page - 1];
+      if (oldStagedId && oldStagedId !== fileId) {
+        try { DriveApp.getFileById(oldStagedId).setTrashed(true); } catch (e) {}
+      }
+
+      target.pre_revision_file_ids[page - 1] = fileId;
+      target.pre_revision_meta[page - 1] = {
+        fileId: fileId,
+        fileName: fileName,
+        mimeType: parsedImg.mimeType,
+        sizeBytes: parsedImg.sizeBytes,
+        sha256: parsedImg.sha256,
+        uploadKey: uploadKey,
+        uploadedAt: now
+      };
+      var bothReady = Boolean(target.pre_revision_file_ids[0] && target.pre_revision_file_ids[1]);
+      target.upload_status = bothReady ? 'STAGED_BOTH' : 'PARTIAL';
+      target.source = 'digital';
+    } else {
+      // Optional teacher post-class revision image (never overwrites immutable pre-revision files!)
+      target.revision_file_ids.push({
+        page: page,
+        fileId: fileId,
+        fileName: fileName,
+        mimeType: parsedImg.mimeType,
+        sizeBytes: parsedImg.sizeBytes,
+        uploadedAt: now
+      });
+    }
+
+    target.updated_at = mlIso_(now);
+    mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+    mlAudit_(book, freshSession.session_id, actorRole, kind === 'pre' ? 'UPLOAD_GROUP_PAGE' : 'UPLOAD_REVISION_PAGE', groupId + ':P' + page, { size: parsedImg.sizeBytes });
+    SpreadsheetApp.flush();
+
+    return {
+      uploaded: true,
+      groupId: groupId,
+      page: page,
+      kind: kind,
+      fileId: fileId,
+      sizeBytes: parsedImg.sizeBytes,
+      uploadStatus: target.upload_status,
+      bothPagesReady: Boolean(target.pre_revision_file_ids[0] && target.pre_revision_file_ids[1])
+    };
+  } catch (err) {
+    // Cleanup orphan staged file if lock validation failed!
+    try { createdFile.setTrashed(true); } catch (e) {}
+    throw err;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Finalize group Worksheet A upload after BOTH page 1 and page 2 are confirmed; locks pre-revision evidence. */
+function mlFinalizeGroup_(book, data) {
+  var auth = mlRequireStudentClaim_(book, data, true);
+  var s = auth.session;
+  var repId = String(auth.row.student_id);
+  var grpTab = mlRoundTabName_(s, 'Groups');
+  var groups = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+  var target = mlFindStudentGroup_(groups, repId);
+  if (!target) fail_('GROUP_NOT_REGISTERED');
+
+  if (target.upload_status === 'FINALIZED' && target.receipt) {
+    return {
+      finalized: true,
+      idempotent: true,
+      groupId: target.group_id,
+      receipt: target.receipt,
+      uploadedAt: target.uploaded_at
+    };
+  }
+
+  var active = mlGetActiveSession_(book);
+  if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
+  if (mlEffectivePhase_(s) !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+  if (!target.pre_revision_file_ids[0] || !target.pre_revision_file_ids[1]) fail_('INCOMPLETE_UPLOAD');
+
+  var now = mlNow_();
+  var receipt = 'GRP-' + mlShortId_();
+  target.registration_status = 'FINALIZED';
+  target.upload_status = 'FINALIZED';
+  target.uploaded_at = now;
+  target.receipt = receipt;
+  target.source = 'digital';
+  target.updated_at = mlIso_(now);
+
+  mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+  mlAudit_(book, s.session_id, 'student', 'FINALIZE_GROUP_UPLOAD', target.group_id, { receipt: receipt });
+  SpreadsheetApp.flush();
+
+  return {
+    finalized: true,
+    groupId: target.group_id,
+    receipt: receipt,
+    uploadedAt: now
+  };
+}
+
+/** Private authenticated image fetch — verifies role/session/room/group, prevents Drive fileId spoofing. */
+function mlGetGroupImage_(book, data, isTeacher) {
+  var page = Number(data.page);
+  if (page !== 1 && page !== 2) fail_('INVALID_REQUEST');
+  var kind = data.kind === 'revision' ? 'revision' : 'pre';
+  var groupId = mlCleanText_(data.groupId || '', 16).toUpperCase();
+  var s;
+
+  if (isTeacher) {
+    s = mlResolveTeacherSession_(book, data.sessionId);
+  } else {
+    var auth = mlRequireStudentClaim_(book, data, true);
+    s = auth.session;
+    var eff = mlEffectivePhase_(s);
+    var groupsAuth = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
+    var myGroup = mlFindStudentGroup_(groupsAuth, String(auth.row.student_id));
+    if (!myGroup) fail_('ACCESS_DENIED');
+    var isOwn = myGroup.group_id === groupId;
+    var isAssignedPeer = myGroup.target_group_id === groupId && ['PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0;
+    var isOptionalPeer = Boolean(s.config.optionalExtraReviews) && eff === 'PEER_REVIEW';
+    if (!isOwn && !isAssignedPeer && !isOptionalPeer) fail_('ACCESS_DENIED');
+    if (kind === 'revision' && !isOwn) fail_('ACCESS_DENIED');
+  }
+
+  var groups = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
+  var target = groups.filter(function (g) { return g.group_id === groupId; })[0];
+  if (!target) fail_('INVALID_GROUP');
+
+  var fileId = null;
+  if (kind === 'pre') {
+    fileId = target.pre_revision_file_ids[page - 1];
+  } else {
+    var revMatch = target.revision_file_ids.filter(function (r) { return Number(r.page) === page; });
+    fileId = revMatch.length ? revMatch[revMatch.length - 1].fileId : null;
+  }
+  if (!fileId) fail_('IMAGE_NOT_FOUND');
+
+  var file = DriveApp.getFileById(fileId);
+  var blob = file.getBlob();
+  var mime = blob.getContentType() || 'image/jpeg';
+  var b64 = Utilities.base64Encode(blob.getBytes());
+  return {
+    groupId: groupId,
+    page: page,
+    kind: kind,
+    mimeType: mime,
+    dataUrl: 'data:' + mime + ';base64,' + b64
+  };
+}
+
+/** Submit peer review (1–3 stars + 1 reason); enforces uniqueness, no self-review, and assigned peer gate. */
+function mlSubmitReview_(book, data) {
+  var auth = mlRequireStudentClaim_(book, data, true);
+  var s = auth.session;
+  var repId = String(auth.row.student_id);
+
+  var groups = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
+  var fromGroup = mlFindStudentGroup_(groups, repId);
+  if (!fromGroup) fail_('GROUP_NOT_REGISTERED');
+
+  var toGroupId = mlCleanText_(data.toGroupId || '', 16).toUpperCase();
+  var toGroup = groups.filter(function (g) { return g.group_id === toGroupId; })[0];
+  if (!toGroup) fail_('INVALID_GROUP');
+  if (toGroup.group_id === fromGroup.group_id) fail_('SELF_REVIEW_DENIED');
+
+  var isAssigned = fromGroup.target_group_id === toGroup.group_id;
+  if (!isAssigned && !s.config.optionalExtraReviews) fail_('REVIEW_NOT_ASSIGNED');
+
+  var stars = Number(data.stars);
+  if (!Number.isInteger(stars) || stars < 1 || stars > 3) fail_('INVALID_REVIEW');
+  var comment = mlCleanText_(data.comment || '', 300);
+  if (comment.length < 3) fail_('INVALID_REVIEW');
+  var submissionKey = mlCleanText_(data.submissionKey || '', 100);
+  if (!/^[a-zA-Z0-9_-]{16,100}$/.test(submissionKey)) fail_('INVALID_REQUEST');
+
+  var revTab = mlRoundTabName_(s, 'Reviews');
+  var existingRows = mlReadTab_(book, revTab);
+  var existing = null;
+  for (var i = 0; i < existingRows.length; i++) {
+    if (String(existingRows[i].from_group_id) === fromGroup.group_id && String(existingRows[i].to_group_id) === toGroup.group_id) {
+      existing = existingRows[i];
+      break;
+    }
+  }
+  if (existing) {
+    if (String(existing.submission_key || '') === submissionKey && Number(existing.stars) === stars && String(existing.comment || '') === comment) {
+      return {
+        accepted: true,
+        idempotent: true,
+        reviewId: String(existing.review_id),
+        receipt: String(existing.receipt),
+        submittedAtServer: mlParseNullableNum_(existing.submitted_at)
+      };
+    }
+    fail_('DUPLICATE_REVIEW');
+  }
+
+  var active = mlGetActiveSession_(book);
+  if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
+  if (mlEffectivePhase_(s) !== 'PEER_REVIEW') fail_('NOT_OPEN');
+
+  var now = mlNow_();
+  var reviewId = Utilities.getUuid();
+  var receipt = 'REV-' + mlShortId_();
+  mlAppendTabRow_(book, revTab, ML_ROUND_HEADERS.reviews, {
+    review_id: reviewId,
+    session_id: s.session_id,
+    from_group_id: fromGroup.group_id,
+    to_group_id: toGroup.group_id,
+    stars: stars,
+    comment: comment,
+    representative_id: repId,
+    submitted_at: now,
+    receipt: receipt,
+    submission_key: submissionKey,
+    source: 'digital',
+    status: 'SUBMITTED',
+    updated_at: mlIso_(now)
+  }, ['review_id', 'session_id', 'from_group_id', 'to_group_id', 'representative_id']);
+  mlAudit_(book, s.session_id, 'student', 'SUBMIT_REVIEW', fromGroup.group_id + '->' + toGroup.group_id, { stars: stars, receipt: receipt });
+  SpreadsheetApp.flush();
+
+  return {
+    accepted: true,
+    reviewId: reviewId,
+    fromGroupId: fromGroup.group_id,
+    toGroupId: toGroup.group_id,
+    receipt: receipt,
+    submittedAtServer: now
+  };
+}
+
+/** Teacher remaps peer review assignments when some groups are absent/missing (no self-review). */
+function mlRemapPeerAssignments_(book, data) {
+  var s = mlResolveTeacherSession_(book, data.sessionId);
+  if (mlEffectivePhase_(s) === 'ARCHIVED') fail_('SESSION_ARCHIVED');
+  var grpTab = mlRoundTabName_(s, 'Groups');
+  var groups = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+  var validIds = groups.map(function (g) { return g.group_id; });
+
+  var mapping = {};
+  if (data.mapping && typeof data.mapping === 'object') {
+    Object.keys(data.mapping).forEach(function (fromId) {
+      var toId = data.mapping[fromId] ? String(data.mapping[fromId]).toUpperCase() : null;
+      var f = String(fromId).toUpperCase();
+      if (validIds.indexOf(f) < 0) fail_('INVALID_GROUP');
+      if (toId !== null) {
+        if (validIds.indexOf(toId) < 0 || toId === f) fail_('SELF_REVIEW_DENIED');
+      }
+      mapping[f] = toId;
+    });
+  } else if (Array.isArray(data.activeGroupIds)) {
+    var activeIds = data.activeGroupIds.map(function (id) { return String(id).toUpperCase(); }).filter(function (id) { return validIds.indexOf(id) >= 0; });
+    if (activeIds.length < 2) fail_('INVALID_GROUP');
+    groups.forEach(function (g) { mapping[g.group_id] = null; });
+    for (var i = 0; i < activeIds.length; i++) {
+      mapping[activeIds[i]] = activeIds[(i + 1) % activeIds.length];
+    }
+  } else {
+    fail_('INVALID_REQUEST');
+  }
+
+  groups.forEach(function (g) {
+    if (Object.prototype.hasOwnProperty.call(mapping, g.group_id)) {
+      g.target_group_id = mapping[g.group_id];
+      g.updated_at = mlIso_();
+      mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(g), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+    }
+  });
+  mlAudit_(book, s.session_id, 'teacher', 'REMAP_PEERS', s.tab_name, mapping);
+  SpreadsheetApp.flush();
+  return { mapping: mapping };
+}
+
+/** Teacher records real paper fallback for a group upload or a paper peer review (never fabricates). */
+function mlRecordGroupPaperFallback_(book, data) {
+  var s = mlResolveTeacherSession_(book, data.sessionId);
+  if (mlEffectivePhase_(s) === 'ARCHIVED') fail_('SESSION_ARCHIVED');
+  var kind = String(data.kind || 'upload');
+  var now = mlNow_();
+
+  if (kind === 'upload') {
+    var groupId = mlCleanText_(data.groupId || '', 16).toUpperCase();
+    var grpTab = mlRoundTabName_(s, 'Groups');
+    var groups = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+    var target = groups.filter(function (g) { return g.group_id === groupId; })[0];
+    if (!target) fail_('INVALID_GROUP');
+    if (target.upload_status === 'FINALIZED') fail_('GROUP_LOCKED');
+    target.upload_status = 'PAPER_FALLBACK';
+    target.source = 'paper';
+    target.teacher_note = mlCleanText_(data.note || 'ส่งใบงานกระดาษจริง (ไม่ได้อัปโหลดภาพ)', 300);
+    target.updated_at = mlIso_(now);
+    mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+    mlAudit_(book, s.session_id, 'teacher', 'GROUP_PAPER_FALLBACK', groupId, target.teacher_note);
+    SpreadsheetApp.flush();
+    return { recorded: true, groupId: groupId, uploadStatus: target.upload_status };
+  }
+
+  if (kind === 'review') {
+    var fromId = mlCleanText_(data.fromGroupId || '', 16).toUpperCase();
+    var toId = mlCleanText_(data.toGroupId || '', 16).toUpperCase();
+    if (!fromId || !toId || fromId === toId) fail_('SELF_REVIEW_DENIED');
+    var stars = Number(data.stars);
+    if (!Number.isInteger(stars) || stars < 1 || stars > 3) fail_('INVALID_REVIEW');
+    var comment = mlCleanText_(data.comment || '', 300);
+    if (comment.length < 3) fail_('INVALID_REVIEW');
+
+    var revTab = mlRoundTabName_(s, 'Reviews');
+    var existing = mlReadTab_(book, revTab).filter(function (r) {
+      return String(r.from_group_id) === fromId && String(r.to_group_id) === toId;
+    })[0];
+    if (existing) fail_('DUPLICATE_REVIEW');
+
+    var revId = Utilities.getUuid();
+    mlAppendTabRow_(book, revTab, ML_ROUND_HEADERS.reviews, {
+      review_id: revId,
+      session_id: s.session_id,
+      from_group_id: fromId,
+      to_group_id: toId,
+      stars: stars,
+      comment: comment,
+      representative_id: 'TEACHER_PAPER_ENTRY',
+      submitted_at: now,
+      receipt: 'PAPER-REV-' + mlShortId_(),
+      submission_key: 'paper-' + revId,
+      source: 'paper_verified',
+      status: 'SUBMITTED',
+      updated_at: mlIso_(now)
+    }, ['review_id', 'session_id', 'from_group_id', 'to_group_id', 'representative_id']);
+    mlAudit_(book, s.session_id, 'teacher', 'PAPER_REVIEW_RECORDED', fromId + '->' + toId, { stars: stars });
+    SpreadsheetApp.flush();
+    return { recorded: true, reviewId: revId };
+  }
+
+  fail_('INVALID_REQUEST');
+}
+
+// ============================================================================
+// PHASE 4 & 5 — PAIRED OUTCOMES, DASHBOARD, PROJECTOR, INTERVENTIONS & EXPORTS
+// ============================================================================
+
+/**
+ * Paired outcomes on stable (session_id, student_id) ONLY for PRE-1<->POST-1, 2<->2, 3<->3.
+ * Never compares PRE total (3) vs POST total (4). Returns null (UI: N/A) when denominator is 0.
+ */
+function mlComputePairedOutcomes_(respRows) {
+  var itemPairs = [1, 2, 3].map(function (idx) {
+    var preKey = 'pre_correct_q' + idx;
+    var postKey = 'post_correct_q' + idx;
+    var pairedN = 0, preOnlyN = 0, postOnlyN = 0, missingBothN = 0;
+    var paperPreN = 0, paperPostN = 0;
+    var t00 = 0, t01 = 0, t10 = 0, t11 = 0;
+
+    respRows.forEach(function (r) {
+      var preVal = mlParseNullableNum_(r[preKey]);
+      var postVal = mlParseNullableNum_(r[postKey]);
+      var hasPre = preVal === 0 || preVal === 1;
+      var hasPost = postVal === 0 || postVal === 1;
+      if (r.pre_source && String(r.pre_source).indexOf('paper') === 0) paperPreN++;
+      if (r.post_source && String(r.post_source).indexOf('paper') === 0) paperPostN++;
+
+      if (hasPre && hasPost) {
+        pairedN++;
+        if (preVal === 0 && postVal === 0) t00++;
+        else if (preVal === 0 && postVal === 1) t01++;
+        else if (preVal === 1 && postVal === 0) t10++;
+        else if (preVal === 1 && postVal === 1) t11++;
+      } else if (hasPre) {
+        preOnlyN++;
+      } else if (hasPost) {
+        postOnlyN++;
+      } else {
+        missingBothN++;
+      }
+    });
+
+    var beforeCorrect = t10 + t11;
+    var afterCorrect = t01 + t11;
+    var beforePct = pairedN > 0 ? mlRound1_(beforeCorrect / pairedN * 100) : null;
+    var afterPct = pairedN > 0 ? mlRound1_(afterCorrect / pairedN * 100) : null;
+    var changePp = pairedN > 0 ? mlRound1_(afterPct - beforePct) : null;
+
+    return {
+      pairId: 'Q' + idx,
+      preId: 'PRE-' + idx,
+      postId: 'POST-' + idx,
+      pairedN: pairedN,
+      preOnlyN: preOnlyN,
+      postOnlyN: postOnlyN,
+      missingBothN: missingBothN,
+      paperPreN: paperPreN,
+      paperPostN: paperPostN,
+      beforeCorrect: beforeCorrect,
+      afterCorrect: afterCorrect,
+      beforePct: beforePct,
+      afterPct: afterPct,
+      changePp: changePp,
+      transitions: { t00: t00, t01: t01, t10: t10, t11: t11, sumCheck: t00 + t01 + t10 + t11 }
+    };
+  });
+
+  // Raw Pre (0–3) and Raw Post (0–4) reported strictly SEPARATELY
+  var preRawVals = respRows.map(function (r) { return mlParseNullableNum_(r.pre_raw_score); }).filter(function (v) { return v !== null; });
+  var postRawVals = respRows.map(function (r) { return mlParseNullableNum_(r.post_raw_score); }).filter(function (v) { return v !== null; });
+  var post4Vals = respRows.map(function (r) { return mlParseNullableNum_(r.post_correct_q4); }).filter(function (v) { return v === 0 || v === 1; });
+
+  var exitCounts = { INDEPENDENT: 0, PARTIAL: 0, NEED_HELP: 0 };
+  var exitTotal = 0;
+  respRows.forEach(function (r) {
+    if (r.self_assess && Object.prototype.hasOwnProperty.call(exitCounts, String(r.self_assess))) {
+      exitCounts[String(r.self_assess)]++;
+      exitTotal++;
+    }
+  });
+
+  function meanOrNull(arr) {
+    if (!arr.length) return null;
+    var sum = arr.reduce(function (a, b) { return a + b; }, 0);
+    return mlRound1_(sum / arr.length);
+  }
+
+  return {
+    pairedItems: itemPairs,
+    rawPreSummary: { maxScore: 3, n: preRawVals.length, mean: meanOrNull(preRawVals) },
+    rawPostSummary: { maxScore: 4, n: postRawVals.length, mean: meanOrNull(postRawVals) },
+    post4Application: {
+      questionId: 'POST-4',
+      n: post4Vals.length,
+      correct: post4Vals.filter(function (v) { return v === 1; }).length,
+      correctPct: post4Vals.length ? mlRound1_(post4Vals.filter(function (v) { return v === 1; }).length / post4Vals.length * 100) : null
+    },
+    exitSelfAssess: {
+      n: exitTotal,
+      counts: exitCounts
+    }
+  };
+}
+
+/** Build canonical distribution counts for Pre Q1–Q3 or Post Q1–Q4 (never merges raw numbers from different seeds). */
+function mlCanonicalDist_(respRows, prefix, itemIds) {
+  var ansCol = prefix + '_answers_json';
+  return itemIds.map(function (qid, idx) {
+    var labelKey = qid.replace('-', '_');
+    var labels = ML_CANONICAL_LABELS[labelKey] || {};
+    var counts = {};
+    Object.keys(labels).forEach(function (k) { counts[k] = 0; });
+    var validN = 0;
+    var correctN = 0;
+    var corrCol = prefix + '_correct_q' + (idx + 1);
+
+    respRows.forEach(function (r) {
+      var parsed = mlParseJsonSafe_(r[ansCol], null);
+      var canon = parsed && parsed.canonical ? parsed.canonical[qid] : null;
+      if (canon) {
+        validN++;
+        counts[canon] = (counts[canon] || 0) + 1;
+      }
+      var corr = mlParseNullableNum_(r[corrCol]);
+      if (corr === 1) correctN++;
+    });
+
+    var categories = Object.keys(counts).map(function (cid) {
+      return {
+        canonicalId: cid,
+        label: labels[cid] || cid,
+        count: counts[cid],
+        pct: validN > 0 ? mlRound1_(counts[cid] / validN * 100) : null
+      };
+    });
+
+    return {
+      questionId: qid,
+      denominator: validN,
+      correctCount: correctN,
+      correctPct: validN > 0 ? mlRound1_(correctN / validN * 100) : null,
+      categories: categories
+    };
+  });
+}
+
+function mlPredictHistogram_(respRows) {
+  var buckets = {};
+  var n = 0;
+  respRows.forEach(function (r) {
+    var pos = mlParseNullableNum_(r.predict_position_cm);
+    if (pos !== null) {
+      n++;
+      var key = String(pos);
+      buckets[key] = (buckets[key] || 0) + 1;
+    }
+  });
+  var bars = Object.keys(buckets)
+    .map(function (k) { return { positionCm: Number(k), count: buckets[k], pct: n > 0 ? mlRound1_(buckets[k] / n * 100) : null }; })
+    .sort(function (a, b) { return a.positionCm - b.positionCm; });
+  return { n: n, bars: bars };
+}
+
+/** Teacher-only full dashboard for ONE selected round (never scans historical tabs). */
+function mlDashboard_(book, data) {
+  var s = mlResolveTeacherSession_(book, data && data.sessionId);
+  var eff = mlEffectivePhase_(s);
+  var respRows = mlReadTab_(book, mlRoundTabName_(s, 'Responses'));
+  var grpRows = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
+  var revRows = mlReadTab_(book, mlRoundTabName_(s, 'Reviews'));
+
+  var confirmedCount = respRows.filter(function (r) { return String(r.attendance_status) === 'PRESENT'; }).length;
+  var preDigitalCount = respRows.filter(function (r) { return r.pre_receipt && String(r.pre_source || '').indexOf('digital') === 0; }).length;
+  var prePaperCount = respRows.filter(function (r) { return r.pre_source && String(r.pre_source).indexOf('paper') === 0; }).length;
+  var postDigitalCount = respRows.filter(function (r) { return r.post_receipt && String(r.post_source || '').indexOf('digital') === 0; }).length;
+  var postPaperCount = respRows.filter(function (r) { return r.post_source && String(r.post_source).indexOf('paper') === 0; }).length;
+
+  var preDist = mlCanonicalDist_(respRows, 'pre', ['PRE-1', 'PRE-2', 'PRE-3']);
+  var postDist = mlCanonicalDist_(respRows, 'post', ['POST-1', 'POST-2', 'POST-3', 'POST-4']);
+  var predictHist = mlPredictHistogram_(respRows);
+  var paired = mlComputePairedOutcomes_(respRows);
+
+  // Teacher-only per-student table
+  var students = respRows.map(function (r) {
+    return {
+      studentId: String(r.student_id),
+      rosterFirst: String(r.roster_first || ''),
+      rosterLast: String(r.roster_last || ''),
+      rosterNo: Number(r.roster_no),
+      displayFirst: String(r.display_first || ''),
+      displayLast: String(r.display_last || ''),
+      displayNo: Number(r.display_no != null ? r.display_no : r.roster_no),
+      discrepancy: mlParseJsonSafe_(r.display_discrepancy, null),
+      attendanceStatus: String(r.attendance_status || 'ABSENT'),
+      hasActiveClaim: Boolean(r.claim_hash && mlParseNullableNum_(r.claim_expires_at) > mlNow_()),
+      claimResetCount: mlParseNullableNum_(r.claim_reset_count) || 0,
+      preSubmittedAt: mlParseNullableNum_(r.pre_submitted_at),
+      preReceipt: r.pre_receipt || null,
+      preSource: r.pre_source || null,
+      preCorrect: [mlParseNullableNum_(r.pre_correct_q1), mlParseNullableNum_(r.pre_correct_q2), mlParseNullableNum_(r.pre_correct_q3)],
+      preRawScore: mlParseNullableNum_(r.pre_raw_score),
+      predictPositionCm: mlParseNullableNum_(r.predict_position_cm),
+      predictReason: r.predict_reason || null,
+      postSubmittedAt: mlParseNullableNum_(r.post_submitted_at),
+      postReceipt: r.post_receipt || null,
+      postSource: r.post_source || null,
+      postCorrect: [mlParseNullableNum_(r.post_correct_q1), mlParseNullableNum_(r.post_correct_q2), mlParseNullableNum_(r.post_correct_q3), mlParseNullableNum_(r.post_correct_q4)],
+      postRawScore: mlParseNullableNum_(r.post_raw_score),
+      selfAssess: r.self_assess || null,
+      nextStep: r.next_step || null,
+      interventions: mlParseJsonSafe_(r.intervention_json, [])
+    };
+  });
+  students.sort(function (a, b) { return a.rosterNo - b.rosterNo; });
+
+  var reviews = revRows.map(function (r) {
+    return {
+      reviewId: String(r.review_id),
+      fromGroupId: String(r.from_group_id),
+      toGroupId: String(r.to_group_id),
+      stars: Number(r.stars),
+      comment: String(r.comment || ''),
+      submittedAt: mlParseNullableNum_(r.submitted_at),
+      source: String(r.source || 'digital'),
+      status: String(r.status || 'SUBMITTED')
+    };
+  });
+
+  var groups = grpRows.map(function (g) {
+    var received = reviews.filter(function (rv) { return rv.toGroupId === g.group_id; });
+    var given = reviews.filter(function (rv) { return rv.fromGroupId === g.group_id; });
+    return {
+      groupId: g.group_id,
+      groupNo: g.group_no,
+      representativeStudentId: g.representative_student_id,
+      memberIds: g.member_ids,
+      members: g.member_display_snapshot,
+      targetGroupId: g.target_group_id,
+      registrationStatus: g.registration_status,
+      uploadStatus: g.upload_status,
+      pagesUploaded: [Boolean(g.pre_revision_file_ids[0]), Boolean(g.pre_revision_file_ids[1])],
+      pageMeta: g.pre_revision_meta,
+      revisionCount: g.revision_file_ids.length,
+      uploadedAt: g.uploaded_at,
+      receipt: g.receipt,
+      source: g.source,
+      teacherNote: g.teacher_note,
+      givenReviewsCount: given.length,
+      receivedReviewsCount: received.length,
+      receivedReviews: received
+    };
+  });
+
+  return {
+    session: mlPublicSessionView_(s, true),
+    counts: {
+      rosterCount: respRows.length,
+      presentCount: s.present_count,
+      confirmedCount: confirmedCount,
+      preDigitalCount: preDigitalCount,
+      prePaperCount: prePaperCount,
+      postDigitalCount: postDigitalCount,
+      postPaperCount: postPaperCount,
+      groupsRegistered: groups.filter(function (g) { return g.memberIds.length > 0; }).length,
+      groupsFinalized: groups.filter(function (g) { return g.uploadStatus === 'FINALIZED' || g.uploadStatus === 'PAPER_FALLBACK'; }).length,
+      reviewsSubmitted: reviews.length
+    },
+    preDistribution: preDist,
+    postDistribution: postDist,
+    predictHistogram: predictHist,
+    predictSolutionSteps: mlPredictSolutionSteps_(s.predict_spec),
+    pairedOutcomes: paired,
+    students: students,
+    groups: groups,
+    reviews: reviews,
+    canRevealPreAnswers: ['PREP', 'PRE_OPEN'].indexOf(eff) < 0,
+    canRevealPostAnswers: ['POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0
+  };
+}
+
+/**
+ * Sanitized Classroom Projection endpoint — STRICTLY ZERO PII!
+ * Never returns student_id, names, seat numbers, individual reasons, individual scores, or tokens.
+ */
+function mlProjection_(book, data) {
+  var s = mlResolveTeacherSession_(book, data && data.sessionId);
+  var eff = mlEffectivePhase_(s);
+  var respRows = mlReadTab_(book, mlRoundTabName_(s, 'Responses'));
+  var grpRows = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
+  var revRows = mlReadTab_(book, mlRoundTabName_(s, 'Reviews'));
+
+  var canShowPreResults = ['PREP', 'PRE_OPEN'].indexOf(eff) < 0;
+  var canShowPostResults = ['POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0 && Boolean(s.config.projectorPostAggregate);
+  var revealStep = canShowPreResults ? Number(s.config.projectorRevealStep || 0) : 0;
+
+  var fullSteps = canShowPreResults ? mlPredictSolutionSteps_(s.predict_spec) : [];
+  var revealedSteps = revealStep > 0 ? fullSteps.slice(0, revealStep) : [];
+
+  var selectedGroup = null;
+  if (s.config.projectorGroupId) {
+    var gMatch = grpRows.filter(function (g) { return g.group_id === s.config.projectorGroupId; })[0];
+    if (gMatch) {
+      selectedGroup = {
+        groupId: gMatch.group_id,
+        uploadStatus: gMatch.upload_status,
+        hasPage1: Boolean(gMatch.pre_revision_file_ids[0]),
+        hasPage2: Boolean(gMatch.pre_revision_file_ids[1]),
+        receivedReviewsCount: revRows.filter(function (r) { return String(r.to_group_id) === gMatch.group_id; }).length,
+        maskHeader: s.config.projectorMaskHeader !== false
+      };
+    }
+  }
+
+  return {
+    sanitized: true,
+    session: {
+      sessionId: s.session_id,
+      roundNo: s.round_no,
+      label: s.label,
+      room: s.room,
+      purpose: s.purpose,
+      phase: eff,
+      phaseDeadline: s.phase_deadline,
+      serverNow: mlNow_(),
+      rosterCount: respRows.length,
+      presentCount: s.present_count,
+      projectorMode: s.config.projectorMode || 'STATUS',
+      projectorRevealStep: revealStep,
+      projectorPostAggregate: Boolean(s.config.projectorPostAggregate),
+      projectorMaskHeader: s.config.projectorMaskHeader !== false
+    },
+    counts: {
+      confirmedCount: respRows.filter(function (r) { return String(r.attendance_status) === 'PRESENT'; }).length,
+      preSubmittedCount: respRows.filter(function (r) { return Boolean(r.pre_receipt); }).length,
+      postSubmittedCount: respRows.filter(function (r) { return Boolean(r.post_receipt); }).length,
+      groupsUploadedCount: grpRows.filter(function (g) { return g.upload_status === 'FINALIZED' || g.upload_status === 'PAPER_FALLBACK'; }).length,
+      groupCount: grpRows.length,
+      reviewsSubmittedCount: revRows.length
+    },
+    predictSpecPublic: mlPublicPredictSpec_(s.predict_spec),
+    predictExpectedPosCm: revealStep >= 4 ? s.predict_spec.expectedPosCm : null,
+    predictSolutionSteps: revealedSteps,
+    predictHistogram: canShowPreResults ? mlPredictHistogram_(respRows) : null,
+    preDistribution: canShowPreResults ? mlCanonicalDist_(respRows, 'pre', ['PRE-1', 'PRE-2', 'PRE-3']) : null,
+    postDistribution: canShowPostResults ? mlCanonicalDist_(respRows, 'post', ['POST-1', 'POST-2', 'POST-3', 'POST-4']) : null,
+    groupSummary: grpRows.map(function (g) {
+      return {
+        groupId: g.group_id,
+        registrationStatus: g.registration_status,
+        uploadStatus: g.upload_status,
+        receivedReviewsCount: revRows.filter(function (r) { return String(r.to_group_id) === g.group_id; }).length
+      };
+    }),
+    selectedGroup: selectedGroup
+  };
+}
+
+/** Teacher records student paper fallback (never fabricates scores unless actual answers verified). */
+function mlRecordPaperFallback_(book, data) {
+  var s = mlResolveTeacherSession_(book, data.sessionId);
+  if (mlEffectivePhase_(s) === 'ARCHIVED') fail_('SESSION_ARCHIVED');
+  var studentId = mlValidateStudentId_(data.studentId);
+  var target = String(data.target || 'pre').toLowerCase();
+  if (target !== 'pre' && target !== 'post') fail_('INVALID_REQUEST');
+
+  var respTab = mlRoundTabName_(s, 'Responses');
+  var rows = mlReadTab_(book, respTab);
+  var row = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].student_id) === studentId) { row = rows[i]; break; }
+  }
+  if (!row) fail_('INVALID_STUDENT');
+
+  var now = mlNow_();
+  var rosterNo = Number(row.roster_no);
+  var hasCanonicalAnswers = data.canonicalAnswers && typeof data.canonicalAnswers === 'object' && Object.keys(data.canonicalAnswers).length > 0;
+  var verified = Boolean(data.verified);
+
+  if (target === 'pre') {
+    if (row.pre_receipt && String(row.pre_source || '').indexOf('digital') === 0) fail_('SUBMISSION_CONFLICT');
+    if (hasCanonicalAnswers && verified) {
+      var fullPre = mlGeneratePreQuiz_(s, studentId, rosterNo);
+      var graded = mlGradePre_(fullPre, data.canonicalAnswers);
+      row.pre_item_version = fullPre.version;
+      row.pre_answers_json = JSON.stringify({ opaque: null, canonical: data.canonicalAnswers });
+      row.pre_correct_q1 = graded.pre_correct_q1;
+      row.pre_correct_q2 = graded.pre_correct_q2;
+      row.pre_correct_q3 = graded.pre_correct_q3;
+      row.pre_raw_score = graded.pre_raw_score;
+      row.pre_source = 'paper_verified';
+    } else {
+      // Unscored paper receipt: keep scores strictly null (NEVER 0 or fabricated!)
+      row.pre_source = 'paper_unscored';
+    }
+    if (data.predictPositionCm !== undefined && data.predictPositionCm !== '' && data.predictPositionCm !== null) {
+      var pPos = Number(data.predictPositionCm);
+      if (Number.isFinite(pPos) && pPos >= 0 && pPos <= 100) row.predict_position_cm = pPos;
+    }
+    if (data.predictReason !== undefined) row.predict_reason = mlCleanText_(data.predictReason, 300) || null;
+    row.pre_submitted_at = now;
+    row.pre_receipt = 'PAPER-PRE-' + mlShortId_();
+    row.attendance_status = 'PRESENT';
+  } else {
+    if (row.post_receipt && String(row.post_source || '').indexOf('digital') === 0) fail_('SUBMISSION_CONFLICT');
+    if (hasCanonicalAnswers && verified) {
+      var fullPost = mlGeneratePostQuiz_(s, studentId, rosterNo);
+      var gradedPost = mlGradePost_(fullPost, data.canonicalAnswers);
+      row.post_item_version = fullPost.version;
+      row.post_answers_json = JSON.stringify({ opaque: null, canonical: data.canonicalAnswers });
+      row.post_correct_q1 = gradedPost.post_correct_q1;
+      row.post_correct_q2 = gradedPost.post_correct_q2;
+      row.post_correct_q3 = gradedPost.post_correct_q3;
+      row.post_correct_q4 = gradedPost.post_correct_q4;
+      row.post_raw_score = gradedPost.post_raw_score;
+      row.post_source = 'paper_verified';
+    } else {
+      row.post_source = 'paper_unscored';
+    }
+    if (data.selfAssess) row.self_assess = mlCleanText_(data.selfAssess, 32);
+    if (data.nextStep !== undefined) row.next_step = mlCleanText_(data.nextStep, 140) || null;
+    row.post_submitted_at = now;
+    row.post_receipt = 'PAPER-POST-' + mlShortId_();
+    row.attendance_status = 'PRESENT';
+  }
+
+  row.updated_at = mlIso_(now);
+  mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, row, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
+  mlAudit_(book, s.session_id, 'teacher', 'RECORD_PAPER_FALLBACK', studentId + ':' + target, { verified: verified && hasCanonicalAnswers });
+  SpreadsheetApp.flush();
+
+  return { recorded: true, studentId: studentId, target: target, source: target === 'pre' ? row.pre_source : row.post_source };
+}
+
+/** Teacher records individual misconception/support intervention evidence. */
+function mlRecordIntervention_(book, data) {
+  var s = mlResolveTeacherSession_(book, data.sessionId);
+  var studentId = mlValidateStudentId_(data.studentId);
+  var note = mlCleanText_(data.note || '', 300);
+  var strategy = mlCleanText_(data.strategy || '', 200);
+  var followUp = mlCleanText_(data.followUp || '', 200);
+  if (!note) fail_('INVALID_REQUEST');
+
+  var respTab = mlRoundTabName_(s, 'Responses');
+  var rows = mlReadTab_(book, respTab);
+  var row = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].student_id) === studentId) { row = rows[i]; break; }
+  }
+  if (!row) fail_('INVALID_STUDENT');
+
+  var list = mlParseJsonSafe_(row.intervention_json, []);
+  if (!Array.isArray(list)) list = [];
+  list.push({
+    id: Utilities.getUuid(),
+    note: note,
+    strategy: strategy,
+    followUp: followUp,
+    recordedAt: mlIso_()
+  });
+  row.intervention_json = JSON.stringify(list);
+  row.updated_at = mlIso_();
+
+  mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, row, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
+  mlAudit_(book, s.session_id, 'teacher', 'RECORD_INTERVENTION', studentId, { count: list.length });
+  SpreadsheetApp.flush();
+
+  return { recorded: true, studentId: studentId, interventions: list };
+}
+
+/** Convert array of objects to RFC-4180 UTF-8 CSV with spreadsheet formula-injection protection. */
+function mlToCsv_(headers, rows) {
+  var lines = [headers.map(mlCsvCell_).join(',')];
+  rows.forEach(function (r) {
+    lines.push(headers.map(function (h) {
+      return mlCsvCell_(Object.prototype.hasOwnProperty.call(r, h) ? r[h] : '');
+    }).join(','));
+  });
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+/**
+ * Teacher-only export for ONE selected round (active or archived).
+ * Produces BOTH Private Raw and Anonymized Summary packages (JSON + UTF-8 CSV).
+ */
+function mlExportRound_(book, data) {
+  var s = mlResolveTeacherSession_(book, data && data.sessionId);
+  var dash = mlDashboard_(book, { sessionId: s.session_id });
+  var generatedAt = mlIso_();
+
+  var manifest = {
+    schemaVersion: ML_SCHEMA_VERSION,
+    exportType: 'SELECTED_ROUND_ONLY',
+    sessionId: s.session_id,
+    roundNo: s.round_no,
+    tabName: s.tab_name,
+    label: s.label,
+    room: s.room,
+    purpose: s.purpose,
+    phase: dash.session.phase,
+    contentVersion: s.content_version,
+    seed: s.seed,
+    predictSpec: s.predict_spec,
+    rosterSnapshotVersion: s.roster_snapshot_version,
+    counts: dash.counts,
+    timestamps: {
+      createdAt: s.created_at,
+      archivedAt: s.archived_at,
+      generatedAt: generatedAt
+    }
+  };
+
+  // Private Raw CSV (teacher-only, includes student_id, roster & display fields, answers, scores, interventions)
+  var rawHeaders = [
+    'session_id', 'round_no', 'room', 'purpose', 'student_id',
+    'roster_no', 'roster_first', 'roster_last',
+    'display_no', 'display_first', 'display_last', 'display_discrepancy',
+    'attendance_status', 'pre_source', 'pre_q1', 'pre_q2', 'pre_q3', 'pre_raw_score', 'pre_submitted_at', 'pre_receipt',
+    'predict_position_cm', 'predict_reason',
+    'post_source', 'post_q1', 'post_q2', 'post_q3', 'post_q4', 'post_raw_score', 'post_submitted_at', 'post_receipt',
+    'self_assess', 'next_step', 'interventions_count'
+  ];
+  var rawRows = dash.students.map(function (st) {
+    return {
+      session_id: s.session_id,
+      round_no: s.round_no,
+      room: s.room,
+      purpose: s.purpose,
+      student_id: st.studentId,
+      roster_no: st.rosterNo,
+      roster_first: st.rosterFirst,
+      roster_last: st.rosterLast,
+      display_no: st.displayNo,
+      display_first: st.displayFirst,
+      display_last: st.displayLast,
+      display_discrepancy: st.discrepancy ? JSON.stringify(st.discrepancy) : '',
+      attendance_status: st.attendanceStatus,
+      pre_source: st.preSource || '',
+      pre_q1: st.preCorrect[0] !== null ? st.preCorrect[0] : '',
+      pre_q2: st.preCorrect[1] !== null ? st.preCorrect[1] : '',
+      pre_q3: st.preCorrect[2] !== null ? st.preCorrect[2] : '',
+      pre_raw_score: st.preRawScore !== null ? st.preRawScore : '',
+      pre_submitted_at: st.preSubmittedAt ? mlIso_(st.preSubmittedAt) : '',
+      pre_receipt: st.preReceipt || '',
+      predict_position_cm: st.predictPositionCm !== null ? st.predictPositionCm : '',
+      predict_reason: st.predictReason || '',
+      post_source: st.postSource || '',
+      post_q1: st.postCorrect[0] !== null ? st.postCorrect[0] : '',
+      post_q2: st.postCorrect[1] !== null ? st.postCorrect[1] : '',
+      post_q3: st.postCorrect[2] !== null ? st.postCorrect[2] : '',
+      post_q4: st.postCorrect[3] !== null ? st.postCorrect[3] : '',
+      post_raw_score: st.postRawScore !== null ? st.postRawScore : '',
+      post_submitted_at: st.postSubmittedAt ? mlIso_(st.postSubmittedAt) : '',
+      post_receipt: st.postReceipt || '',
+      self_assess: st.selfAssess || '',
+      next_step: st.nextStep || '',
+      interventions_count: (st.interventions || []).length
+    };
+  });
+  var privateRawCsv = mlToCsv_(rawHeaders, rawRows);
+
+  // Anonymized Summary JSON & CSV — strictly ZERO student_id, names, or seat numbers!
+  var anonPairedHeaders = ['pair_id', 'pre_id', 'post_id', 'paired_n', 'pre_only_n', 'post_only_n', 'missing_both_n', 'paper_pre_n', 'paper_post_n', 'before_correct', 'after_correct', 'before_pct', 'after_pct', 'change_pp', 't00', 't01', 't10', 't11'];
+  var anonPairedRows = dash.pairedOutcomes.pairedItems.map(function (p) {
+    return {
+      pair_id: p.pairId,
+      pre_id: p.preId,
+      post_id: p.postId,
+      paired_n: p.pairedN,
+      pre_only_n: p.preOnlyN,
+      post_only_n: p.postOnlyN,
+      missing_both_n: p.missingBothN,
+      paper_pre_n: p.paperPreN,
+      paper_post_n: p.paperPostN,
+      before_correct: p.beforeCorrect,
+      after_correct: p.afterCorrect,
+      before_pct: p.beforePct !== null ? p.beforePct : 'N/A',
+      after_pct: p.afterPct !== null ? p.afterPct : 'N/A',
+      change_pp: p.changePp !== null ? p.changePp : 'N/A',
+      t00: p.transitions.t00,
+      t01: p.transitions.t01,
+      t10: p.transitions.t10,
+      t11: p.transitions.t11
+    };
+  });
+  var anonymizedSummaryCsv = mlToCsv_(anonPairedHeaders, anonPairedRows);
+
+  var anonymizedSummaryJson = {
+    manifest: manifest,
+    preDistribution: dash.preDistribution,
+    predictHistogram: dash.predictHistogram,
+    postDistribution: dash.postDistribution,
+    pairedOutcomes: dash.pairedOutcomes,
+    groupsSummary: dash.groups.map(function (g) {
+      return {
+        groupId: g.groupId,
+        memberCount: g.memberIds.length,
+        registrationStatus: g.registrationStatus,
+        uploadStatus: g.uploadStatus,
+        source: g.source,
+        receivedReviewsCount: g.receivedReviewsCount
+      };
+    }),
+    reviewsAnonymized: dash.reviews.map(function (r) {
+      return {
+        fromGroupId: r.fromGroupId,
+        toGroupId: r.toGroupId,
+        stars: r.stars,
+        comment: r.comment,
+        source: r.source
+      };
+    }),
+    exitReflectionsAnonymized: dash.students
+      .filter(function (st) { return st.selfAssess || st.nextStep; })
+      .map(function (st) { return { selfAssess: st.selfAssess, nextStep: st.nextStep }; }),
+    interventionsCount: dash.students.reduce(function (sum, st) { return sum + (st.interventions || []).length; }, 0)
+  };
+
+  var privateRawJson = {
+    manifest: manifest,
+    students: dash.students,
+    groups: dash.groups,
+    reviews: dash.reviews,
+    pairedOutcomes: dash.pairedOutcomes
+  };
+
+  // Optional save to restricted Drive export subfolder (never public)
+  var driveFiles = [];
+  if (data && data.saveToDrive) {
+    var root = mlDriveRoot_();
+    var expIt = root.getFoldersByName('Exports');
+    var expFolder = expIt.hasNext() ? expIt.next() : root.createFolder('Exports');
+    var stamp = s.tab_name + '_' + mlRoomSafe_(s.room) + '_' + Date.now();
+    var fRawCsv = expFolder.createFile('MomentLab_RAW_' + stamp + '.csv', privateRawCsv, MimeType.CSV);
+    var fAnonJson = expFolder.createFile('MomentLab_ANON_' + stamp + '.json', JSON.stringify(anonymizedSummaryJson, null, 2), MimeType.PLAIN_TEXT);
+    var fAnonCsv = expFolder.createFile('MomentLab_ANON_PAIRED_' + stamp + '.csv', anonymizedSummaryCsv, MimeType.CSV);
+    driveFiles = [
+      { kind: 'private_raw_csv', fileName: fRawCsv.getName(), url: fRawCsv.getUrl() },
+      { kind: 'anonymized_summary_json', fileName: fAnonJson.getName(), url: fAnonJson.getUrl() },
+      { kind: 'anonymized_paired_csv', fileName: fAnonCsv.getName(), url: fAnonCsv.getUrl() }
+    ];
+  }
+
+  mlAudit_(book, s.session_id, 'teacher', 'EXPORT_ROUND', s.tab_name, { saveToDrive: Boolean(data && data.saveToDrive) });
+  SpreadsheetApp.flush();
+
+  return {
+    manifest: manifest,
+    privateRawCsv: privateRawCsv,
+    privateRawJson: privateRawJson,
+    anonymizedSummaryCsv: anonymizedSummaryCsv,
+    anonymizedSummaryJson: anonymizedSummaryJson,
+    driveFiles: driveFiles
+  };
+}

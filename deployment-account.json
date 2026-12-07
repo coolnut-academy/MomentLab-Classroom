@@ -1,6 +1,5 @@
 {
-  "databaseOwnerEmail": "satit@hongson.ac.th",
-  "productionDeployerEmail": "satit@hongson.ac.th",
-  "spreadsheetId": "1CjMrPQTPRJry-UijJDhsn2SifqSGJk02IjjUrFecEeA",
-  "driveFolderId": "1qXathtGUhJyxQzuf_zYLcaUWuTXIiZUD"
+  "databaseOwnerEmail": "satitsiriwach@gmail.com",
+  "productionDeployerEmail": "satitsiriwach@gmail.com",
+  "storageConfigSource": "Apps Script Properties (ML_SPREADSHEET_ID, ML_DRIVE_FOLDER_ID) or private .private/v2-config.json"
 }

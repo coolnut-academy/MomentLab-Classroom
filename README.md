@@ -1,58 +1,55 @@
-# MomentCheck
+# Moment Lab Classroom V2.0
 
-## ติดตั้งด้วย Code.gs ไฟล์เดียว
+เว็บแอปพลิเคชันสำหรับห้องเรียนฟิสิกส์เรื่อง **โมเมนต์ของแรงและสมดุลต่อการหมุน** (ฟิสิกส์ 2 ม.4) พัฒนาต่อยอดจากโค้ดฐานเดิมบน HTML/CSS/Vanilla JS + Google Apps Script + Google Sheets + Google Drive โดยยังคงข้อมูลรุ่นเดิม (`MC_*`) แบบอ่านอย่างเดียวครบถ้วน
 
-เปิด `Code.gs` ที่รากโฟลเดอร์ แล้วคัดลอกทั้งหมดไปวางแทนโค้ดใน Apps Script ของบัญชี `satit@hongson.ac.th`
+## โครงสร้างหลักของ V2.0
 
-ไฟล์นี้รวม `doGet`, backend, ข้อสอบจริงทั้ง 3 ข้อ, ตัวตรวจรหัสครู และหน้า HTML/CSS/JavaScript แล้ว ไม่ต้องสร้างไฟล์ HTML เพิ่ม รหัสครูแก้ได้ที่ `TEACHER_SECRET_CODE` ตอนต้นไฟล์
+- **ฝั่งนักเรียน (3 เมนูหลักต่อห้องเรียน):**
+  1. **Precheck + Predict:** ยืนยันตัวตนด้วยรหัสนักเรียน 5 หลัก (รักษารูปแบบเลข 0 นำหน้า) ตรวจ/แก้ไขข้อมูลแสดงผลเฉพาะรอบได้โดยไม่เปลี่ยนทะเบียนหลัก ทำข้อสอบ 4 ข้อชุดเดียว (Q1–3 สุ่มพารามิเตอร์ตามเลขที่ในทะเบียนแบบ deterministic + Q4 Predict โจทย์เดียวกันทั้งห้องล็อกประจำรอบ) ส่งครั้งเดียวพร้อม receipt และไม่เฉลยระหว่างทำ
+  2. **งานกลุ่ม (ใบงาน A):** ตัวแทนลงทะเบียนสมาชิกด้วยรหัส 5 หลัก แนบภาพใบงาน A หน้า 1 และหน้า 2 (บีบอัดฝั่งเบราว์เซอร์ อัปโหลดผ่าน `apiUpload` แยกจากข้อจำกัด 24KB เก็บแบบ private ใน Drive) ประเมินกลุ่มเพื่อนตามวงรอบ (1–3 ดาว + เหตุผล 1 ข้อ ตามเกณฑ์ใบประเมินกระดาษ) และอ่านข้อเสนอแนะเพื่อปรับปรุงใบงานจริงด้วยปากกาต่างสี
+  3. **Postcheck + Exit Ticket:** เปิดหลังฝึกใบงาน B กระดาษ (ซึ่งปรึกษาเพื่อนได้) ยืนยันตัวตนอีกครั้ง ทำ 4 ข้อสั้น + ประเมินตนเอง 1 ข้อ + สะท้อนผลสั้น 1 ข้อ โดยไม่ประกาศคะแนนทันทีในคาบ
+- **ฝั่งครูและจอฉาย (Teacher Control Center & Sanitized Projector):**
+  - ล็อกอินครูยืนยันฝั่งเซิร์ฟเวอร์ (rate limit + token expiry), บริหารรอบกิจกรรมแยกแท็บต่อรอบ (`R001_Responses`, `R001_Groups`, `R001_Reviews`) ค่าเริ่มต้นสูงสุด 10 รอบ (ไม่ลบรอบเก่าอัตโนมัติ)
+  - ควบคุม phase gate, ปรับคู่ประเมินกลุ่มที่ขาด, บันทึกกระดาษสำรองและการช่วยเหลือรายบุคคล
+  - จอฉาย (`v2_projection`) ส่งเฉพาะข้อมูลสรุปแบบไม่ระบุตัวตน (ไม่มีชื่อ เลขที่ รหัส หรือคะแนนรายบุคคล) พร้อมค้างโจทย์ข้อ 4 เต็มจอ เฉลยทีละขั้นที่ครูควบคุม แบบจำลองคานเชิงทฤษฎี และแถบปิดบังหัวใบงานกลุ่ม
+  - วิเคราะห์ผลเปรียบเทียบก่อน–หลังแบบจับคู่ `(session_id, student_id)` เฉพาะคู่ `PRE-1↔POST-1`, `2↔2`, `3↔3` ด้วยตัวหารเดียวกันและตาราง `00/01/10/11` (แยก `POST-4` และไม่เทียบคะแนนรวม Pre/3 กับ Post/4) พร้อมส่งออกไฟล์ Raw และ Anonymized (UTF-8 CSV ป้องกัน formula injection + JSON)
 
-ใช้โค้ดแอปใน `Code.gs` เพียงไฟล์เดียว เพื่อไม่ให้ชนกับ Content.gs/Secrets.gs/Code.gs เก่าที่ซ้ำกัน ส่วน `appsscript.json` ของระบบไม่ต้องลบ
+## โครงสร้างไฟล์
 
-หลังบันทึก เลือก **Deploy → Manage deployments → Edit → New version → Deploy** เพื่อให้ลิงก์เว็บใช้โค้ดที่มี `doGet` ชุดใหม่
+- `apps-script/V2Storage.gs`: สกีมา V2 (`ML_Settings`, `ML_Students`, `ML_Sessions`, `ML_Audit`, แท็บต่อรอบ), นำเข้าทะเบียนแบบ dry-run/commit, ยืนยันตัวตน/claim/rate-limit, วงจรรอบ 10 รอบ และสรุป legacy `MC_*` แบบอ่านอย่างเดียว
+- `apps-script/V2Physics.gs`: เครื่องมือสร้างโจทย์และตรวจคำตอบเฉพาะฝั่งเซิร์ฟเวอร์ (deterministic seed, opaque choice IDs `O1..O4`, Predict Q4 spec, สูตรตรวจความเป็นไปได้ใบงาน A) — *ชุดคำถาม V2 เป็นข้อเสนอที่รอครูอนุมัติและทดสอบเวลา (pilot) ก่อนใช้จริง*
+- `apps-script/V2Classroom.gs`: การส่ง Pre/Post แบบ idempotent, งานกลุ่ม, `apiUpload` แนบภาพ private (ไม่ถือ ScriptLock ระหว่างเขียน Drive), ประเมินเพื่อน, ผลจับคู่ก่อน–หลัง, จอฉายแบบ sanitize และส่งออกรายงาน
+- `apps-script/Code.gs`: entry points (`doGet`, `api`, `apiUpload`, `setupV2`, `setup`) และชั้นรองรับ legacy V1
+- `apps-script/V2Config.example.gs`: ตัวอย่างการตั้งค่า Script Properties (ไม่มี secret หรือ ID จริง)
+- `web/`: ต้นฉบับหน้าจอ (`body.html`, `icons.html`, `base.css`, `extra.css`, `v2.css`, `beam.js`, `v2-client.js`, `app.js`)
+- `scripts/`:
+  - `build.py`: ประกอบ `index.html` (หรือ `--preview` สำหรับพรีวิวข้อมูลสมมติ)
+  - `bundle_apps_script.py`: ประกอบ `Code.gs` ไฟล์เดียว (fail-closed เมื่อขาดไฟล์ private; รองรับ `--fixture` สำหรับทดสอบโดยไม่พึ่งไฟล์ private)
+  - `mock_gas_v2.mjs`, `v2.test.mjs`, `classrooms.test.mjs`: ชุดทดสอบ backend, physics oracle, concurrency และ legacy regression
+  - `local_v2_server.mjs`, `review_bundle.mjs`, `review_bundle_browser.py`: ตรวจสอบ bundle, ความเป็นส่วนตัว และ E2E/Responsive บน Chromium (320/390/768/1440 px)
 
-ต้นฉบับสำหรับประกอบไฟล์อยู่ใน `apps-script/` และ `web/`; สร้างไฟล์รวมอีกครั้งได้ด้วย `python scripts/bundle_apps_script.py`
+## คำสั่งประกอบไฟล์และทดสอบในเครื่อง (Local Dev & QA)
 
-## การแก้หน้าจอในไฟล์รวม
+ไม่มีการเขียนข้อมูลไปยังบัญชีหรือฐานข้อมูลโรงเรียนในคำสั่งทดสอบเหล่านี้:
 
-แก้ CSS เดิมที่ซ่อนชื่อเว็บบนมือถือ ลบพื้นที่ว่างจากเมนูล่างที่ไม่มีแล้ว จัดข้อความแจ้งเตือนให้อยู่กลางหน้า และเพิ่มขนาดตัวอักษร/ช่องกรอกข้อมูลให้อ่านง่ายขึ้น
+```powershell
+# 1. ประกอบไฟล์ทดสอบแบบ Fixture (ไม่พึ่งไฟล์ private)
+python scripts/bundle_apps_script.py --fixture
 
-ตรวจ HTML ที่คืนจาก `doGet` ใน Code.gs โดยตรงแล้วว่าเทียบตรงกับต้นฉบับ (ไม่นับ CRLF/LF) และ JavaScript แปลไวยากรณ์ได้ ตรวจหน้าเริ่มต้น กล่องรหัสครู และข้อสอบ 3×4 ด้วย Chromium ที่ความกว้าง 320, 390 และ 1440 px โดยใช้ bridge จำลอง ไม่เขียนข้อมูลโรงเรียน หลักฐานอยู่ใน `.private/render-review/report.json` และภาพในโฟลเดอร์เดียวกัน
+# 2. ตรวจสอบ HTML, ไวยากรณ์ JS และ privacy/secret leaks
+node scripts/review_bundle.mjs --fixture
 
-ผลนี้ยืนยันการแสดงผลของไฟล์ในเครื่อง ยังไม่ยืนยันว่า deployment โรงเรียนถูกอัปเดตเป็นไฟล์ใหม่นี้แล้ว หลังวางโค้ดต้องเลือก New version ก่อน Deploy
+# 3. รันชุดทดสอบ V2 backend + Physics Oracle + Legacy regression
+node --test scripts/v2.test.mjs scripts/classrooms.test.mjs
 
-เจ้าของฐานข้อมูล Google Sheets และโฟลเดอร์ Google Drive คือ **satit@hongson.ac.th** ใช้ไฟล์โรงเรียนที่ผู้สอนให้มาโดยไม่ย้ายข้อมูลไปบัญชีส่วนตัว
+# 4. รันการทดสอบเบราว์เซอร์ E2E + Responsive (320/390/768/1440 px)
+python scripts/review_bundle_browser.py
 
-[เปิดเว็บโรงเรียน](https://script.google.com/a/macros/hongson.ac.th/s/AKfycbx7siPkwiUpfv21R6tc80sx6qTkvuU_Z9vhSu0102Vd6btC2jghlopmPGmPU2F8ABAU/exec)
+# 5. (เฉพาะเครื่องเจ้าของที่มีไฟล์ private ครบ) ประกอบ Code.gs สำหรับวางใน Apps Script
+python scripts/bundle_apps_script.py
+node scripts/review_bundle.mjs
+```
 
-## การใช้งาน
+## ข้อกำหนดความปลอดภัยและการติดตั้ง
 
-- เลือกห้องเรียนได้ 4 ห้อง: ม.4/1 จำนวน 30 คน, ม.4/3 จำนวน 30 คน, ม.4/4 จำนวน 39 คน และ ม.4/5 จำนวน 39 คน ระบบตรวจเลขที่ตามห้องที่เลือก
-- ครูเลือกห้องบน dashboard ได้ แต่ละห้องมีรอบ เวลา รายชื่อ คำตอบ และยอดกระดาษของตัวเอง
-- นักเรียนกรอกชื่อ ห้อง และเลขที่ แล้วกดเริ่มทำแบบทดสอบ เมื่อครูเปิดกิจกรรมจะได้รับคำถามทั้ง 3 ข้อ เวลารวม 180 วินาที
-- ครูกดไอคอนรูปโล่ แล้วใส่ Secret code เพื่อเปิด dashboard การเข้าร่วมและการส่งคำตอบ
-- ข้อสอบใช้ข้อความและตัวเลือกจากชุด `KH3_DOCUMENTS_V9_3Q_3MIN` ไม่ต้องนำเข้า JSON ผ่านหน้าเว็บ
-- แยกยอดกระดาษจากคำตอบเว็บ ใช้รหัสตัวเลือกเดิมแม้สลับลำดับ และส่งออกผลไปยังโฟลเดอร์ Drive ที่กำหนด
-
-## บัญชีและ deployment
-
-การเพิ่ม 4 ห้องตรวจในเครื่องแล้ว: ขอบเขตเลขที่ 30/39, เลขที่เดียวกันคนละห้อง, การเริ่ม/ปิดและนับคำตอบแยกห้อง, การสร้างรอบใหม่เฉพาะห้อง และการคงข้อมูลรอบเดิมของ 4/1 ผ่าน `node --test scripts/classrooms.test.mjs` ไม่มีการสร้างนักเรียนหรือคำตอบทดสอบใน Sheet โรงเรียน
-
-- บัญชีโรงเรียน: `satit@hongson.ac.th`
-- `deployment-account.json` ระบุบัญชีเจ้าของฐานข้อมูลและบัญชีสำหรับ production
-- `scripts/deploy.py` ตรวจบัญชีก่อนอัปโหลด และหยุดหากยังล็อกอินเป็น Gmail ส่วนตัว
-- โปรเจกต์ที่สร้างผ่าน Gmail ก่อนหน้านี้เป็นโปรเจกต์เก่า ไม่ใช่ deployment โรงเรียนที่ผู้สอนส่งมา และยังไม่ได้ลบหรือย้ายโปรเจกต์นั้น
-- `index.html`, `web/app.js` และ `OPEN_CLASSROOM.url` ผูกกับลิงก์โรงเรียนแล้ว
-- ลิงก์โรงเรียนขอให้ลงชื่อเข้าใช้ Google เมื่อเปิดโดยไม่มีบัญชี จึงยังไม่ได้ตรวจหน้าแบบทดสอบ/dashboard หลังการลงชื่อเข้าใช้จาก session นี้
-
-## ไฟล์สำคัญ
-
-- `index.html`: หน้าเว็บรวม CSS และ JavaScript เปิดจากเครื่องแล้วส่งต่อไปลิงก์โรงเรียน
-- `web/`: ต้นฉบับหน้าจอ
-- `apps-script/`: ต้นฉบับ backend สำหรับ Google Apps Script
-- `apps-script/Content.gs`: ข้อสอบ เฉลย และแท็กเฉพาะฝั่งเซิร์ฟเวอร์ ห้ามเผยแพร่ในเว็บสาธารณะ
-- `apps-script/Secrets.gs`: ตัวตรวจรหัสครูเฉพาะเซิร์ฟเวอร์
-- `.private/teacher-access.txt`: รหัสครูสำหรับ Secrets.gs ชุดนี้ ไม่เผยแพร่
-- `scripts/build.py`: ประกอบ index.html
-- `scripts/adopt_deployment.py`: ผูก URL ที่ผู้สอนระบุ โดยไม่เขียนทับ backend ต่างโปรเจกต์
-
-การแก้ค่าบัญชีรอบนี้ไม่ย้ายข้อมูล ไม่เปลี่ยนสิทธิ์ไฟล์ และไม่อัปโหลดทับ deployment โรงเรียน
+ดูขั้นตอนการตั้งค่า Script Properties, staging, การสำรอง/กู้คืน และ rollback runbook อย่างละเอียดใน [DEPLOYMENT.md](DEPLOYMENT.md) และเอกสารเชื่อมโยงการปรับแผนการสอนใน [document_alignment.md](document_alignment.md) (ไม่มีการแก้ไขไฟล์ Word 01–03 โดยอัตโนมัติ)

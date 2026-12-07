@@ -58,7 +58,7 @@ def main():
         print('Created MomentCheck Apps Script project.')
     script_id = state['scriptId']
     index = build()
-    files = [{'name':name,'type':'SERVER_JS','source':(ROOT/'apps-script'/(name+'.gs')).read_text(encoding='utf-8')} for name in ['Code','Content','Secrets']]
+    files = [{'name':name,'type':'SERVER_JS','source':(ROOT/'apps-script'/(name+'.gs')).read_text(encoding='utf-8')} for name in ['V2Storage','V2Physics','V2Classroom','Code','Content','Secrets']]
     files += [{'name':'Index','type':'HTML','source':index},{'name':'appsscript','type':'JSON','source':(ROOT/'apps-script/appsscript.json').read_text(encoding='utf-8')}]
     request('PUT','/projects/'+script_id+'/content',{'files':files})
     print('Uploaded the student page, private supplied questions, server auth and Sheet backend.')

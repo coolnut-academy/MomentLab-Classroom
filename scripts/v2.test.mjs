@@ -1,0 +1,918 @@
+/**
+ * Moment Lab Classroom V2.0 — Comprehensive Backend & Physics Acceptance Test Suite.
+ * Covers ID-01..03, SES-01..03, QUIZ-01..03, GRP-01..03, POST-01..02, EXP-01, NET-01, PERF-01..02.
+ * Uses synthetic fixtures only; zero dependency on private files or school Google services.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createV2Harness,
+  createSyntheticRoster,
+  createSyntheticJpegBase64,
+  createSyntheticPngBase64,
+  SYNTHETIC_TEACHER_CODE
+} from './mock_gas_v2.mjs';
+
+function setupClass(h, room = 'ม.4/1', count = 30, startId = 101) {
+  h.loginTeacher();
+  h.tOk('v2_schemaInit', { dryRun: true });
+  h.tOk('v2_schemaInit', { dryRun: false });
+  const roster = createSyntheticRoster(room, count, startId);
+  const preview = h.tOk('v2_importRosterPreview', { rows: roster, mode: 'merge' });
+  assert.equal(preview.valid, true);
+  assert.equal(preview.validCount, count);
+  h.tOk('v2_importRosterCommit', { rows: roster, mode: 'merge', commitHash: preview.commitHash });
+  return roster;
+}
+
+// ============================================================================
+// ID-01, ID-02, ID-03 — Identity, Privacy, Display Corrections & Auth
+// ============================================================================
+
+test('ID-01: valid 5-digit ID with leading zero; wrong/unknown/inactive/other-room rejected with zero roster leakage', () => {
+  const h = createV2Harness();
+  h.loginTeacher();
+  h.tOk('v2_schemaInit', { dryRun: false });
+  const r41 = createSyntheticRoster('ม.4/1', 30, 1); // "00001" .. "00030"
+  r41[29].active = false; // make "00030" inactive
+  const r44 = createSyntheticRoster('ม.4/4', 39, 40001);
+  const prev = h.tOk('v2_importRosterPreview', { rows: [...r41, ...r44], mode: 'merge' });
+  assert.equal(prev.valid, true);
+  h.tOk('v2_importRosterCommit', { rows: [...r41, ...r44], mode: 'merge', commitHash: prev.commitHash });
+
+  const sess = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'ID-01 Test', requirePin: true, joinPin: '4321' });
+  assert.equal(sess.rosterCount, 29); // inactive excluded!
+  assert.equal(sess.pinRequired, true);
+
+  // Leading-zero ID succeeds with right PIN
+  const lookup = h.ok('v2_lookupStudent', { room: 'ม.4/1', studentId: '00001', joinPin: '4321', deviceId: 'dev-id-01' });
+  assert.equal(lookup.studentId, '00001');
+  assert.equal(lookup.displayNo, 1);
+  assert.equal(lookup.room, 'ม.4/1');
+
+  // Wrong PIN rejected
+  assert.equal(h.api('v2_lookupStudent', { room: 'ม.4/1', studentId: '00001', joinPin: '9999', deviceId: 'dev-id-01' }).code, 'INVALID_PIN');
+
+  // Invalid format / unknown / inactive / other-room student ID all rejected generically without leaking other students
+  for (const badId of ['1', '0001', 'abcde', '99999', '00030', '40001']) {
+    const res = h.api('v2_lookupStudent', { room: 'ม.4/1', studentId: badId, joinPin: '4321', deviceId: 'dev-id-02' });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'INVALID_STUDENT');
+    assert.equal(res.data, undefined);
+  }
+
+  // Requesting non-active room rejected
+  assert.equal(h.api('v2_lookupStudent', { room: 'ม.4/4', studentId: '40001', joinPin: '4321', deviceId: 'dev-id-03' }).code, 'NOT_OPEN');
+
+  // Public roomsStatus contains NO student PII
+  const pub = h.ok('v2_roomsStatus');
+  const pubStr = JSON.stringify(pub);
+  assert.ok(!pubStr.includes('นักเรียนทดสอบ'));
+  assert.ok(!pubStr.includes('00001'));
+  assert.ok(!pubStr.includes('4321')); // PIN must NEVER be leaked publicly!
+});
+
+test('ID-02: editable display name/no leaves master roster unchanged, records discrepancy, preserves stable student_id pairing', () => {
+  const h = createV2Harness();
+  setupClass(h, 'ม.4/1', 10, 101);
+  const sess = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'ID-02 Test' });
+
+  // Student 00101 edits display name & collides displayNo=2 with student 00102
+  const conf = h.ok('v2_confirmIdentity', {
+    room: 'ม.4/1',
+    studentId: '00101',
+    displayFirst: 'ชื่อแสดงผลใหม่',
+    displayLast: 'นามสกุลแสดงผลใหม่',
+    displayNo: 2,
+    deviceId: 'dev-id-02-a'
+  });
+  assert.equal(conf.student.studentId, '00101');
+  assert.equal(conf.student.displayFirst, 'ชื่อแสดงผลใหม่');
+  assert.equal(conf.student.displayNo, 2);
+  assert.ok(conf.student.discrepancyWarning);
+
+  // Master ML_Students row MUST remain completely unchanged!
+  const master = h.ctx.mlReadTab_(h.book, 'ML_Students').find(r => String(r.student_id) === '00101');
+  assert.equal(master.first_name, 'นักเรียนทดสอบ1');
+  assert.equal(Number(master.student_no), 1);
+
+  // Session snapshot preserves roster_no=1 while recording display_no=2 & discrepancy JSON
+  const dash = h.tOk('v2_dashboard', { sessionId: sess.sessionId });
+  const st = dash.students.find(s => s.studentId === '00101');
+  assert.equal(st.rosterNo, 1);
+  assert.equal(st.rosterFirst, 'นักเรียนทดสอบ1');
+  assert.equal(st.displayNo, 2);
+  assert.equal(st.displayFirst, 'ชื่อแสดงผลใหม่');
+  assert.equal(st.discrepancy.duplicateDisplayNo, true);
+
+  // Cannot bypass identity by passing forged room or studentNo in snapshot
+  const badRoom = h.api('v2_studentSnapshot', { sessionId: sess.sessionId, studentId: '00101', claimToken: conf.claimToken, room: 'ม.4/4' });
+  assert.equal(badRoom.code, 'INVALID_ROOM');
+});
+
+test('ID-03: teacher-only endpoints, expired token, rate limit, claim device lock & teacher resetClaim', () => {
+  const h = createV2Harness();
+  setupClass(h, 'ม.4/1', 5, 101);
+  const sess = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'ID-03 Test' });
+
+  // Student cannot access private dashboard, export, projection, or createSession
+  for (const act of ['v2_dashboard', 'v2_exportRound', 'v2_projection', 'v2_createSession', 'v2_setPhase']) {
+    assert.equal(h.api(act, { sessionId: sess.sessionId }, '0'.repeat(64)).code, 'TEACHER_EXPIRED');
+    assert.equal(h.api(act, { sessionId: sess.sessionId }).code, 'TEACHER_EXPIRED');
+  }
+
+  // Teacher login rate limiting after 5 wrong attempts
+  for (let i = 0; i < 5; i++) {
+    assert.equal(h.api('login', { code: 'wrong-code-123', deviceId: 'attacker-device-0001' }).code, 'TEACHER_DENIED');
+  }
+  assert.equal(h.api('login', { code: SYNTHETIC_TEACHER_CODE, deviceId: 'attacker-device-0001' }).code, 'TOO_MANY_ATTEMPTS');
+
+  // Claim device locking + teacher resetClaim
+  const firstClaim = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00101', deviceId: 'phone-A' });
+  // Second device without token rejected
+  assert.equal(h.api('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00101', deviceId: 'phone-B' }).code, 'CLAIM_TAKEN');
+  // Teacher resets claim
+  const reset = h.tOk('v2_resetClaim', { sessionId: sess.sessionId, studentId: '00101' });
+  assert.equal(reset.reset, true);
+  // Old claim token now invalid!
+  assert.equal(h.api('v2_studentSnapshot', { sessionId: sess.sessionId, studentId: '00101', claimToken: firstClaim.claimToken }).code, 'CLAIM_INVALID');
+  // New device can now claim
+  const secondClaim = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00101', deviceId: 'phone-B' });
+  assert.notEqual(secondClaim.claimToken, firstClaim.claimToken);
+
+  // Teacher token expires after 6h
+  h.advance(21600001);
+  assert.equal(h.api('v2_listSessions', {}, h.getTeacherToken()).code, 'TEACHER_EXPIRED');
+});
+
+// ============================================================================
+// SES-01, SES-02, SES-03 — Rounds, 10-Round Cap, Partial Failure & Phase Gates
+// ============================================================================
+
+test('SES-01: create 10 rounds, monotonic tab names, zero initial counts, old archive preserved, 11th rejected', () => {
+  const h = createV2Harness({ maxSessions: 10 });
+  setupClass(h, 'ม.4/1', 5, 101);
+  const created = [];
+  for (let i = 1; i <= 10; i++) {
+    const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: `Round ${i}`, requestId: `req-${i}` });
+    assert.equal(s.roundNo, i);
+    assert.equal(s.tabName, 'R' + String(i).padStart(3, '0'));
+    assert.equal(h.book.getSheetByName(s.tabName + '_Responses') !== null, true);
+    assert.equal(h.book.getSheetByName(s.tabName + '_Groups') !== null, true);
+    assert.equal(h.book.getSheetByName(s.tabName + '_Reviews') !== null, true);
+    const dash = h.tOk('v2_dashboard', { sessionId: s.sessionId });
+    assert.equal(dash.counts.preDigitalCount, 0);
+    assert.equal(dash.counts.confirmedCount, 0);
+    created.push(s);
+  }
+  // 11th rejected without deleting old rounds
+  assert.equal(h.tApi('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'Round 11' }).code, 'SESSION_CAP_REACHED');
+  // All 10 sessions still intact & rounds 1..9 archived cleanly
+  const list = h.tOk('v2_listSessions');
+  assert.equal(list.readyCount, 10);
+  const firstArchived = h.tOk('v2_dashboard', { sessionId: created[0].sessionId });
+  assert.equal(firstArchived.session.phase, 'ARCHIVED');
+  assert.equal(firstArchived.session.tabName, 'R001');
+});
+
+test('SES-02: idempotent create retry, partial creation failure rollback/recovery, old session writes rejected', () => {
+  const h = createV2Harness();
+  setupClass(h, 'ม.4/1', 5, 101);
+  const s1 = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'Round 1', requestId: 'idem-create-01' });
+  // Retry with same requestId returns exact same session (no duplicate tabs!)
+  const s1Retry = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'Round 1', requestId: 'idem-create-01' });
+  assert.equal(s1Retry.sessionId, s1.sessionId);
+  assert.equal(s1Retry.tabName, 'R001');
+
+  // Student joins s1
+  const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00101', deviceId: 'dev-ses2' });
+
+  // Simulate partial failure during R002_Groups creation
+  h.book.failOnInsertTab = name => name === 'R002_Groups';
+  const failRes = h.tApi('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'Round 2 Fail' });
+  assert.equal(failRes.ok, false);
+  h.book.failOnInsertTab = null;
+
+  // Active pointer MUST STILL point to s1 uncorrupted!
+  const statusAfterFail = h.ok('v2_roomsStatus');
+  assert.equal(statusAfterFail.activeSession.sessionId, s1.sessionId);
+
+  // Recover failed session (cleans partial R002_Responses, leaves R001 untouched, monotonic round_no advances to R003!)
+  const list = h.tOk('v2_listSessions');
+  const failedRow = list.sessions.find(x => x.lifecycleStatus === 'FAILED');
+  assert.ok(failedRow);
+  h.tOk('v2_recoverFailedSession', { sessionId: failedRow.sessionId });
+  assert.equal(h.book.getSheetByName('R002_Responses'), null);
+
+  // Creating next round uses R003 (never reuses R002) and archives s1
+  const s3 = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'Round 3 OK' });
+  assert.equal(s3.roundNo, 3);
+  assert.equal(s3.tabName, 'R003');
+
+  // Old session submit rejected even with valid old claim token
+  const oldSubmit = h.api('v2_submitPre', {
+    sessionId: s1.sessionId,
+    studentId: '00101',
+    claimToken: c1.claimToken,
+    submissionKey: 'old-session-submit-01',
+    answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
+    predictPositionCm: 70,
+    predictReason: 'test'
+  });
+  assert.equal(oldSubmit.code, 'SESSION_CHANGED');
+});
+
+test('SES-03: strict phase gating, cannot jump to POST_OPEN early, server deadline enforced, idempotent receipt after close', () => {
+  const h = createV2Harness();
+  setupClass(h, 'ม.4/1', 5, 101);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'SES-03', preDurationMs: 360000 });
+  const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00101', deviceId: 'dev-ses3-1' });
+  const c2 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00102', deviceId: 'dev-ses3-2' });
+
+  // Cannot start POST_OPEN directly from PREP
+  assert.equal(h.tApi('v2_setPhase', { sessionId: s.sessionId, phase: 'POST_OPEN' }).code, 'BAD_STATE');
+  // Cannot submit Pre in PREP
+  assert.equal(h.api('v2_submitPre', {
+    sessionId: s.sessionId, studentId: '00101', claimToken: c1.claimToken,
+    submissionKey: 'sub-key-prep-0001', answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
+    predictPositionCm: 70, predictReason: 'reason'
+  }).code, 'NOT_OPEN');
+
+  // Open PRE_OPEN (6 min)
+  const opened = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+  assert.equal(opened.phase, 'PRE_OPEN');
+  assert.equal(opened.phaseDeadline - opened.serverNow, 360000);
+
+  // Cannot create new session while PRE_OPEN is live
+  assert.equal(h.tApi('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'Blocked' }).code, 'ACTIVE_SESSION_LIVE');
+
+  // Student 1 submits within deadline
+  const sub1 = h.ok('v2_submitPre', {
+    sessionId: s.sessionId, studentId: '00101', claimToken: c1.claimToken,
+    submissionKey: 'sub-key-live-0001', answers: { 'PRE-1': 'O1', 'PRE-2': 'O2', 'PRE-3': 'O3' },
+    predictPositionCm: 70, predictReason: 'สมดุลโมเมนต์'
+  });
+  assert.equal(sub1.accepted, true);
+  assert.ok(sub1.receipt.startsWith('PRE-'));
+
+  // Advance past server deadline (360s)
+  h.advance(360001);
+  // Student 2 rejected with DEADLINE_PASSED
+  assert.equal(h.api('v2_submitPre', {
+    sessionId: s.sessionId, studentId: '00102', claimToken: c2.claimToken,
+    submissionKey: 'sub-key-late-0002', answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
+    predictPositionCm: 70, predictReason: 'late'
+  }).code, 'DEADLINE_PASSED');
+
+  // Student 1 exact idempotent retry STILL succeeds after close & returns exact same receipt!
+  const retry1 = h.ok('v2_submitPre', {
+    sessionId: s.sessionId, studentId: '00101', claimToken: c1.claimToken,
+    submissionKey: 'sub-key-live-0001', answers: { 'PRE-1': 'O1', 'PRE-2': 'O2', 'PRE-3': 'O3' },
+    predictPositionCm: 70, predictReason: 'สมดุลโมเมนต์'
+  });
+  assert.equal(retry1.receipt, sub1.receipt);
+  assert.equal(retry1.idempotent, true);
+
+  // Changed payload on retry rejected
+  assert.equal(h.api('v2_submitPre', {
+    sessionId: s.sessionId, studentId: '00101', claimToken: c1.claimToken,
+    submissionKey: 'sub-key-live-0001', answers: { 'PRE-1': 'O4', 'PRE-2': 'O2', 'PRE-3': 'O3' },
+    predictPositionCm: 70, predictReason: 'สมดุลโมเมนต์'
+  }).code, 'SUBMISSION_CONFLICT');
+
+  // Cannot reopen PRE_OPEN after PRE_CLOSED
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  assert.equal(h.tApi('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' }).code, 'BAD_STATE');
+});
+
+// ============================================================================
+// QUIZ-01, QUIZ-02, QUIZ-03 — Independent Physics Oracle, Determinism & 30 Concurrency
+// ============================================================================
+
+test('QUIZ-01: independent physics oracle verifies all n=1..39, all Predict seeds, Worksheet A equilibrium & option uniqueness', () => {
+  const h = createV2Harness();
+  const fakeSession = { session_id: 'ORACLE-S1', room: 'ม.4/4', seed: 'ม.4/4|2026-12-07', predict_spec: h.ctx.mlBuildPredictSpec_({ room: 'ม.4/4', leftPosCm: 40 }) };
+
+  // Verify ALL allowed Predict seeds independently: x = 50 + 2*(50 - a)
+  const expectedMap = { 35: 80, 40: 70, 45: 60 };
+  for (const [aStr, expectedX] of Object.entries(expectedMap)) {
+    const a = Number(aStr);
+    const spec = h.ctx.mlBuildPredictSpec_({ room: 'ม.4/1', leftPosCm: a });
+    assert.equal(spec.expectedPosCm, expectedX);
+    assert.equal(spec.leftArmCm, 50 - a);
+    assert.equal(spec.expectedArmCm, expectedX - 50);
+    // Independent SI net moment check: M = -m1*g*(a-50) - m2*g*(x-50) == 0
+    const netM = h.ctx.mlSignedMomentNm_(100, a, 50) + h.ctx.mlSignedMomentNm_(50, expectedX, 50);
+    assert.ok(Math.abs(netM) < 1e-12, `Net moment not zero for a=${a}: ${netM}`);
+  }
+  // Infeasible leftPos rejected
+  assert.throws(() => h.ctx.mlBuildPredictSpec_({ room: 'ม.4/1', leftPosCm: 10 }), /INVALID_PREDICT_SPEC/);
+
+  // Independent Worksheet A blueprint example: a=20, p=45, c=50, m_meter=280 -> x=67 cm
+  const wa = h.ctx.mlWorksheetAEquilibrium_({ pivotCm: 45, leftPosCm: 20, leftMassG: 100, rightMassG: 50, meterMassG: 280, comCm: 50 });
+  assert.equal(wa.expectedPosCm, 67);
+  assert.equal(wa.feasible, true);
+  assert.ok(Math.abs(wa.netMomentNm) < 1e-9);
+
+  // Verify ALL roster numbers n = 1..39 for BOTH Pre and Post!
+  for (let n = 1; n <= 39; n++) {
+    const sid = String(n).padStart(5, '0');
+    const pre = h.ctx.mlGeneratePreQuiz_(fakeSession, sid, n);
+    const post = h.ctx.mlGeneratePostQuiz_(fakeSession, sid, n);
+
+    // PRE-1: p=50, x=5+n, d=45-n, all 4 choices strictly distinct positive cm!
+    const pre1 = pre.items[0];
+    assert.equal(pre1.correctValueCm, 45 - n);
+    assert.equal(pre1.choices.length, 4);
+    assert.equal(new Set(pre1.choices.map(c => c.text)).size, 4, `Duplicate PRE-1 choice at n=${n}`);
+    assert.equal(pre1.choices.filter(c => c.canonicalId === pre1.correctCanonicalId).length, 1);
+    assert.equal(pre1.choices.find(c => c.canonicalId === pre1.correctCanonicalId).valueCm, 45 - n);
+
+    // PRE-2: COM=50, p=50±(5+n%8), independent sign check M = -mg(COM - p)
+    const pre2 = pre.items[1];
+    const mPre2 = h.ctx.mlSignedMomentNm_(200, 50, pre2.params.pivotCm);
+    const expectedDirPre2 = mPre2 < 0 ? 'CW' : 'CCW';
+    assert.equal(pre2.correctCanonicalId, expectedDirPre2, `PRE-2 dir mismatch at n=${n}`);
+    assert.equal(new Set(pre2.choices.map(c => c.text)).size, 4);
+
+    // PRE-3: exactly 1 correct equilibrium condition
+    const pre3 = pre.items[2];
+    assert.equal(pre3.choices.filter(c => c.canonicalId === 'EQ_SUM_MOMENTS').length, 1);
+
+    // POST-1: p=45, x=50+n, d=5+n, all 4 choices distinct
+    const post1 = post.items[0];
+    assert.equal(post1.correctValueCm, 5 + n);
+    assert.equal(new Set(post1.choices.map(c => c.text)).size, 4, `Duplicate POST-1 choice at n=${n}`);
+    assert.equal(post1.choices.find(c => c.canonicalId === post1.correctCanonicalId).valueCm, 5 + n);
+
+    // POST-2: mirrored pivot side relative to PRE-2 AND distinct offset in [5..12]
+    const post2 = post.items[1];
+    assert.notEqual(post2.correctCanonicalId, pre2.correctCanonicalId, `POST-2 should mirror PRE-2 at n=${n}`);
+    assert.notEqual(post2.params.offsetCm, pre2.params.offsetCm, `POST-2 offset should differ from PRE-2 at n=${n}`);
+    assert.ok(post2.params.offsetCm >= 5 && post2.params.offsetCm <= 12);
+    const mPost2 = h.ctx.mlSignedMomentNm_(200, 50, post2.params.pivotCm);
+    assert.equal(post2.correctCanonicalId, mPost2 < 0 ? 'CW' : 'CCW');
+
+    // POST-4: W=2.0 N, COM=50, p=40 -> d=0.10m -> M_ruler = 0.20 N·m CW > 0.12 N·m CCW
+    const post4 = post.items[3];
+    assert.equal(post4.correctCanonicalId, 'APP_CORRECT');
+    assert.equal(new Set(post4.choices.map(c => c.text)).size, 4);
+  }
+});
+
+test('QUIZ-02: deterministic reload, shared Q4 per round, ZERO answer keys/tags in student payload or projection before close', () => {
+  const h = createV2Harness();
+  setupClass(h, 'ม.4/1', 10, 101);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'QUIZ-02', predictLeftPosCm: 40 });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+
+  const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00101', deviceId: 'dev-q2-1' });
+  const c2 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00102', deviceId: 'dev-q2-2' });
+
+  const snap1a = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: '00101', claimToken: c1.claimToken });
+  const snap1b = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: '00101', claimToken: c1.claimToken });
+  const snap2 = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: '00102', claimToken: c2.claimToken });
+
+  // Reload returns identical stems & shuffled choice order
+  assert.deepEqual(snap1a.preQuiz.items, snap1b.preQuiz.items);
+  // Both students see identical shared Predict Q4 spec
+  assert.deepEqual(snap1a.preQuiz.predict, snap2.preQuiz.predict);
+  // Student 1 and Student 2 see DIFFERENT personalized PRE-1 / PRE-2 parameters
+  assert.notEqual(snap1a.preQuiz.items[0].stem, snap2.preQuiz.items[0].stem);
+
+  // Strict zero-key leakage check in student snapshot JSON!
+  const snapJson = JSON.stringify(snap1a);
+  for (const forbidden of ['CORRECT_ARM', 'EQ_SUM_MOMENTS', 'APP_CORRECT', 'expectedPosCm', 'expectedArmCm', 'correctCanonicalId', 'solutionSteps']) {
+    assert.ok(!snapJson.includes(forbidden), `Forbidden key token leaked to student: ${forbidden}`);
+  }
+  // Choices use opaque neutral IDs O1..O4
+  assert.deepEqual(snap1a.preQuiz.items[0].choices.map(c => c.choiceId), ['O1', 'O2', 'O3', 'O4']);
+
+  // Projection during PRE_OPEN has NO solution steps and NO expectedPosCm and NO student PII
+  const projLive = h.tOk('v2_projection', { sessionId: s.sessionId });
+  assert.equal(projLive.predictExpectedPosCm, null);
+  assert.equal(projLive.predictSolutionSteps.length, 0);
+  assert.equal(projLive.preDistribution, null);
+  assert.ok(!JSON.stringify(projLive).includes('นักเรียนทดสอบ'));
+});
+
+test('QUIZ-03 & PERF-01: 30 concurrent learners (and 39 stress) submit without missing/duplicates; exact counts', () => {
+  for (const [room, nLearners] of [['ม.4/1', 30], ['ม.4/4', 39]]) {
+    const h = createV2Harness();
+    const roster = setupClass(h, room, nLearners, 20001);
+    const s = h.tOk('v2_createSession', { room, purpose: 'TEST', label: `Concurrent ${nLearners}` });
+    h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+
+    const receipts = new Set();
+    const t0 = performance.now();
+    for (const st of roster) {
+      const conf = h.ok('v2_confirmIdentity', { room, studentId: st.student_id, deviceId: 'dev-' + st.student_id });
+      const res = h.ok('v2_submitPre', {
+        sessionId: s.sessionId,
+        studentId: st.student_id,
+        claimToken: conf.claimToken,
+        submissionKey: 'concurrent-pre-' + st.student_id + '-0001',
+        answers: { 'PRE-1': 'O1', 'PRE-2': 'O2', 'PRE-3': 'O3' },
+        predictPositionCm: 70,
+        predictReason: 'คาดว่าสมดุลที่ 70 cm'
+      });
+      assert.equal(res.accepted, true);
+      receipts.add(res.receipt);
+    }
+    const elapsedMs = performance.now() - t0;
+    assert.equal(receipts.size, nLearners);
+
+    const dash = h.tOk('v2_dashboard', { sessionId: s.sessionId });
+    assert.equal(dash.counts.preDigitalCount, nLearners);
+    assert.equal(dash.predictHistogram.n, nLearners);
+    assert.ok(elapsedMs < 10000, `Mocked ${nLearners}-student loop took ${elapsedMs}ms`);
+  }
+});
+
+// ============================================================================
+// GRP-01, GRP-02, GRP-03 — Group Workspace, 16 Private Images, 8 Peer Reviews
+// ============================================================================
+
+test('GRP-01, GRP-02, GRP-03: 8 groups, 16 private images (no lock during Drive I/O), 8 circular peer reviews & absent remap', () => {
+  const h = createV2Harness();
+  const roster = setupClass(h, 'ม.4/1', 30, 30001);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'Groups Full', groupCount: 8 });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_REGISTER' });
+
+  // Confirm all 30 students & assign into 8 groups (six groups of 4, two groups of 3 = 30)
+  const claims = {};
+  for (const st of roster) {
+    claims[st.student_id] = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: st.student_id, deviceId: 'gdev-' + st.student_id }).claimToken;
+  }
+
+  const groupSizes = [4, 4, 4, 4, 4, 4, 3, 3];
+  const groupReps = {};
+  let cursor = 0;
+  for (let g = 1; g <= 8; g++) {
+    const gid = 'G' + String(g).padStart(2, '0');
+    const members = roster.slice(cursor, cursor + groupSizes[g - 1]).map(r => r.student_id);
+    cursor += groupSizes[g - 1];
+    const rep = members[0];
+    groupReps[gid] = rep;
+
+    // Peer lookup works for same-room teammate
+    const look = h.ok('v2_lookupPeerMember', { sessionId: s.sessionId, studentId: rep, claimToken: claims[rep], memberStudentId: members[1], deviceId: 'gdev-' + rep });
+    assert.equal(look.studentId, members[1]);
+
+    // Register group
+    h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: rep, claimToken: claims[rep], groupId: gid, memberIds: members });
+  }
+
+  // Duplicate membership across groups rejected!
+  assert.equal(h.api('v2_registerGroup', {
+    sessionId: s.sessionId,
+    studentId: groupReps.G01,
+    claimToken: claims[groupReps.G01],
+    groupId: 'G01',
+    memberIds: [groupReps.G01, groupReps.G02]
+  }).code, 'DUPLICATE_GROUP_MEMBER');
+
+  // Switch to GROUP_UPLOAD and upload 16 images (8 groups x 2 pages)
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_UPLOAD' });
+  const jpegB64 = createSyntheticJpegBase64('WKA');
+  const pngB64 = createSyntheticPngBase64('WKA2');
+
+  // Invalid magic bytes rejected!
+  const fakeImg = h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, studentId: groupReps.G01, claimToken: claims[groupReps.G01],
+    page: 1, mimeType: 'image/jpeg', base64Data: Buffer.from('NOT-A-REAL-JPEG-FILE-PAYLOAD').toString('base64'), uploadKey: 'bad-magic-001'
+  });
+  assert.equal(fakeImg.code, 'INVALID_IMAGE');
+
+  // Cannot finalize before both pages uploaded
+  assert.equal(h.api('v2_finalizeGroup', { sessionId: s.sessionId, studentId: groupReps.G01, claimToken: claims[groupReps.G01] }).code, 'INCOMPLETE_UPLOAD');
+
+  for (let g = 1; g <= 8; g++) {
+    const gid = 'G' + String(g).padStart(2, '0');
+    const rep = groupReps[gid];
+    const u1 = h.apiUpload('v2_uploadGroupPage', {
+      sessionId: s.sessionId, studentId: rep, claimToken: claims[rep],
+      page: 1, mimeType: 'image/jpeg', base64Data: jpegB64, uploadKey: `upl-${gid}-p1`
+    });
+    assert.equal(u1.ok, true);
+    assert.equal(u1.data.uploadStatus, 'PARTIAL');
+
+    // Idempotent retry on page 1 does NOT duplicate file
+    const u1Retry = h.apiUpload('v2_uploadGroupPage', {
+      sessionId: s.sessionId, studentId: rep, claimToken: claims[rep],
+      page: 1, mimeType: 'image/jpeg', base64Data: jpegB64, uploadKey: `upl-${gid}-p1`
+    });
+    assert.equal(u1Retry.data.idempotent, true);
+    assert.equal(u1Retry.data.fileId, u1.data.fileId);
+
+    const u2 = h.apiUpload('v2_uploadGroupPage', {
+      sessionId: s.sessionId, studentId: rep, claimToken: claims[rep],
+      page: 2, mimeType: 'image/png', base64Data: pngB64, uploadKey: `upl-${gid}-p2`
+    });
+    assert.equal(u2.ok, true);
+    assert.equal(u2.data.uploadStatus, 'STAGED_BOTH');
+
+    const fin = h.ok('v2_finalizeGroup', { sessionId: s.sessionId, studentId: rep, claimToken: claims[rep] });
+    assert.equal(fin.finalized, true);
+    assert.ok(fin.receipt.startsWith('GRP-'));
+  }
+
+  // Verify LockService was NEVER held during Drive file creation!
+  assert.equal(h.drive.lockHeldDuringDriveCreate, false);
+
+  // Verify ALL 16 non-trashed Drive files stay PRIVATE (zero ANYONE sharing, zero student names in filenames!)
+  const activeFiles = [...h.drive.files.values()].filter(f => !f.trashed);
+  assert.equal(activeFiles.length, 16);
+  for (const f of activeFiles) {
+    assert.equal(f.sharing, 'PRIVATE');
+    assert.ok(!f.name.includes('นักเรียนทดสอบ'));
+  }
+
+  // Pre-revision evidence is immutable after finalization!
+  assert.equal(h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, studentId: groupReps.G01, claimToken: claims[groupReps.G01],
+    page: 1, mimeType: 'image/jpeg', base64Data: jpegB64, uploadKey: 'overwrite-attempt-01'
+  }).code, 'GROUP_LOCKED');
+
+  // Switch to PEER_REVIEW
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PEER_REVIEW' });
+
+  // G01 can view assigned peer G02's image, CANNOT view unassigned G03's image!
+  const imgPeerOk = h.ok('v2_getGroupImage', { sessionId: s.sessionId, studentId: groupReps.G01, claimToken: claims[groupReps.G01], groupId: 'G02', page: 1 });
+  assert.ok(imgPeerOk.dataUrl.startsWith('data:image/jpeg;base64,'));
+  assert.equal(h.api('v2_getGroupImage', { sessionId: s.sessionId, studentId: groupReps.G01, claimToken: claims[groupReps.G01], groupId: 'G03', page: 1 }).code, 'ACCESS_DENIED');
+
+  // Self-review rejected
+  assert.equal(h.api('v2_submitReview', {
+    sessionId: s.sessionId, studentId: groupReps.G01, claimToken: claims[groupReps.G01],
+    toGroupId: 'G01', stars: 3, comment: 'ประเมินตนเองไม่ได้', submissionKey: 'self-rev-00000001'
+  }).code, 'SELF_REVIEW_DENIED');
+
+  // Non-assigned review rejected when optionalExtraReviews is false (default)
+  assert.equal(h.api('v2_submitReview', {
+    sessionId: s.sessionId, studentId: groupReps.G01, claimToken: claims[groupReps.G01],
+    toGroupId: 'G03', stars: 3, comment: 'ยังไม่ได้รับมอบหมาย', submissionKey: 'unassigned-rev-001'
+  }).code, 'REVIEW_NOT_ASSIGNED');
+
+  // Submit all 8 required circular reviews G01->G02 ... G08->G01
+  for (let g = 1; g <= 8; g++) {
+    const fromId = 'G' + String(g).padStart(2, '0');
+    const toId = 'G' + String((g % 8) + 1).padStart(2, '0');
+    const rep = groupReps[fromId];
+    const rv = h.ok('v2_submitReview', {
+      sessionId: s.sessionId, studentId: rep, claimToken: claims[rep],
+      toGroupId: toId, stars: (g % 3) + 1, comment: `ตรวจวิธีคำนวณและเหตุผลของกลุ่ม ${toId} เรียบร้อย`,
+      submissionKey: `peer-rev-${fromId}-${toId}-0001`
+    });
+    assert.equal(rv.accepted, true);
+  }
+
+  // Duplicate review rejected
+  assert.equal(h.api('v2_submitReview', {
+    sessionId: s.sessionId, studentId: groupReps.G01, claimToken: claims[groupReps.G01],
+    toGroupId: 'G02', stars: 1, comment: 'ส่งซ้ำเปลี่ยนดาว', submissionKey: 'dup-rev-000000001'
+  }).code, 'DUPLICATE_REVIEW');
+
+  // Feedback hidden during PEER_REVIEW, visible to correct group in GROUP_DISCUSS!
+  const snapDuringPeer = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: groupReps.G02, claimToken: claims[groupReps.G02] });
+  assert.equal(snapDuringPeer.group.receivedFeedback.length, 0);
+
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_DISCUSS' });
+  const snapDiscuss = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: groupReps.G02, claimToken: claims[groupReps.G02] });
+  assert.equal(snapDiscuss.group.receivedFeedback.length, 1);
+  assert.equal(snapDiscuss.group.receivedFeedback[0].fromGroupId, 'G01');
+
+  // Teacher remap absent groups works cleanly without self-review
+  const remapped = h.tOk('v2_remapPeers', { sessionId: s.sessionId, activeGroupIds: ['G01', 'G02', 'G03', 'G05', 'G06', 'G07', 'G08'] });
+  assert.equal(remapped.mapping.G03, 'G05');
+  assert.equal(remapped.mapping.G04, null);
+  assert.equal(remapped.mapping.G08, 'G01');
+});
+
+// ============================================================================
+// POST-01, POST-02, EXP-01 — Postcheck, Paired Outcomes Oracle & Safe Exports
+// ============================================================================
+
+test('POST-01, POST-02 & EXP-01: paired 00/01/10/11 transitions, display change invariance, formula-injection safe CSV & anonymized export', () => {
+  const h = createV2Harness();
+  const roster = setupClass(h, 'ม.4/1', 6, 50001);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'PILOT', label: 'Paired Oracle' });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+
+  // Helper to pick exact opaque choice matching wanted correctness
+  function pickChoice(fullQuiz, itemIdx, wantCorrect) {
+    const item = fullQuiz.items[itemIdx];
+    const targetIdx = item.choices.findIndex(c => wantCorrect ? c.canonicalId === item.correctCanonicalId : c.canonicalId !== item.correctCanonicalId);
+    return 'O' + (targetIdx + 1);
+  }
+
+  // Known fixture for Q1..3:
+  // Student 0 (50001): Pre [0,0,1] -> Post [0,1,1] (display name & no edited!) -> Q1:00, Q2:01, Q3:11
+  // Student 1 (50002): Pre [0,1,1] -> Post [1,0,1] -> Q1:01, Q2:10, Q3:11
+  // Student 2 (50003): Pre [1,1,0] -> Post [0,1,1] -> Q1:10, Q2:11, Q3:01
+  // Student 3 (50004): Pre [1,0,0] -> Post [1,0,0] -> Q1:11, Q2:00, Q3:00
+  // Student 4 (50005): Pre-only [1,1,1], absent at Post!
+  // Student 5 (50006): Post-only [1,1,1,1], absent at Pre!
+  const prePatterns = [
+    [false, false, true],
+    [false, true, true],
+    [true, true, false],
+    [true, false, false],
+    [true, true, true],
+    null
+  ];
+  const postPatterns = [
+    [false, true, true, true],
+    [true, false, true, false],
+    [false, true, true, true],
+    [true, false, false, true],
+    null,
+    [true, true, true, true]
+  ];
+
+  const claims = {};
+  for (let i = 0; i < 6; i++) {
+    const sid = roster[i].student_id;
+    const extra = i === 0 ? { displayFirst: '=SUM(A1:A5)', displayLast: '+CMD', displayNo: 6 } : {};
+    claims[sid] = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: sid, deviceId: 'pdev-' + i, ...extra }).claimToken;
+    if (prePatterns[i]) {
+      const fullPre = h.ctx.mlGeneratePreQuiz_(h.ctx.mlFindSession_(h.book, s.sessionId), sid, i + 1);
+      const res = h.ok('v2_submitPre', {
+        sessionId: s.sessionId, studentId: sid, claimToken: claims[sid],
+        submissionKey: 'paired-pre-' + sid + '-001',
+        answers: {
+          'PRE-1': pickChoice(fullPre, 0, prePatterns[i][0]),
+          'PRE-2': pickChoice(fullPre, 1, prePatterns[i][1]),
+          'PRE-3': pickChoice(fullPre, 2, prePatterns[i][2])
+        },
+        predictPositionCm: 70,
+        predictReason: i === 0 ? '=HYPERLINK("http://bad","x")' : 'สมดุล'
+      });
+      // NO score revealed on submit!
+      assert.equal(res.score, undefined);
+      assert.equal(res.preRawScore, undefined);
+    }
+  }
+
+  // Advance to POST_OPEN
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_REGISTER' });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'B_PRACTICE' });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'POST_OPEN' });
+
+  for (let i = 0; i < 6; i++) {
+    const sid = roster[i].student_id;
+    if (postPatterns[i]) {
+      const fullPost = h.ctx.mlGeneratePostQuiz_(h.ctx.mlFindSession_(h.book, s.sessionId), sid, i + 1);
+      const res = h.ok('v2_submitPost', {
+        sessionId: s.sessionId, studentId: sid, claimToken: claims[sid],
+        submissionKey: 'paired-post-' + sid + '-001',
+        answers: {
+          'POST-1': pickChoice(fullPost, 0, postPatterns[i][0]),
+          'POST-2': pickChoice(fullPost, 1, postPatterns[i][1]),
+          'POST-3': pickChoice(fullPost, 2, postPatterns[i][2]),
+          'POST-4': pickChoice(fullPost, 3, postPatterns[i][3])
+        },
+        selfAssess: i % 2 === 0 ? 'INDEPENDENT' : 'PARTIAL',
+        nextStep: i === 0 ? '@formula-test' : 'ฝึกโจทย์เพิ่ม'
+      });
+      assert.equal(res.accepted, true);
+      assert.equal(res.score, undefined);
+      assert.equal(res.postRawScore, undefined);
+    }
+  }
+
+  // Close & check paired outcomes oracle!
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  const dash = h.tOk('v2_dashboard', { sessionId: s.sessionId });
+  const paired = dash.pairedOutcomes;
+
+  // Q1 paired (n=4): 00=1, 01=1, 10=1, 11=1; preOnly=1, postOnly=1; before=50%, after=50%, change=0pp
+  const q1 = paired.pairedItems[0];
+  assert.equal(q1.pairedN, 4);
+  assert.equal(q1.preOnlyN, 1);
+  assert.equal(q1.postOnlyN, 1);
+  assert.deepEqual(q1.transitions, { t00: 1, t01: 1, t10: 1, t11: 1, sumCheck: 4 });
+  assert.equal(q1.beforePct, 50);
+  assert.equal(q1.afterPct, 50);
+  assert.equal(q1.changePp, 0);
+
+  // Q2 paired (n=4): 00=1, 01=1, 10=1, 11=1
+  const q2 = paired.pairedItems[1];
+  assert.equal(q2.pairedN, 4);
+  assert.equal(q2.transitions.sumCheck, 4);
+
+  // Q3 paired (n=4): 00=1 (st3), 01=1 (st2), 10=0, 11=2 (st0, st1) -> before=2/4=50%, after=3/4=75%, change=+25pp
+  const q3 = paired.pairedItems[2];
+  assert.equal(q3.pairedN, 4);
+  assert.deepEqual(q3.transitions, { t00: 1, t01: 1, t10: 0, t11: 2, sumCheck: 4 });
+  assert.equal(q3.beforePct, 50);
+  assert.equal(q3.afterPct, 75);
+  assert.equal(q3.changePp, 25);
+
+  // Separate POST-4 & separate raw Pre (max 3) / Post (max 4)
+  assert.equal(paired.rawPreSummary.maxScore, 3);
+  assert.equal(paired.rawPreSummary.n, 5);
+  assert.equal(paired.rawPostSummary.maxScore, 4);
+  assert.equal(paired.rawPostSummary.n, 5);
+  assert.equal(paired.post4Application.n, 5);
+  assert.equal(paired.post4Application.correct, 4);
+
+  // Export selected round & verify formula-injection neutralization + anonymized privacy!
+  const exp = h.tOk('v2_exportRound', { sessionId: s.sessionId, saveToDrive: true });
+  assert.equal(exp.driveFiles.length, 3);
+  assert.ok(exp.privateRawCsv.startsWith('\uFEFF'));
+  // Every formula-starting user text MUST be prefixed with apostrophe in CSV!
+  assert.ok(exp.privateRawCsv.includes("'=SUM(A1:A5)"));
+  assert.ok(exp.privateRawCsv.includes("'+CMD"));
+  assert.ok(exp.privateRawCsv.includes("'@formula-test"));
+  assert.ok(exp.privateRawCsv.includes("'=HYPERLINK("));
+  // Anonymized summary JSON & CSV MUST contain ZERO student IDs or names!
+  const anonStr = JSON.stringify(exp.anonymizedSummaryJson) + '\n' + exp.anonymizedSummaryCsv;
+  assert.ok(!anonStr.includes('50001'));
+  assert.ok(!anonStr.includes('นักเรียนทดสอบ'));
+  assert.ok(!anonStr.includes('=SUM(A1:A5)'));
+});
+
+// ============================================================================
+// NET-01 & PERF-02 — BUSY Handling, Paper Fallback, Zero Historical Tab Scans
+// ============================================================================
+
+test('NET-01: BUSY lock rejection leaves no duplicate/corrupt record; paper fallback unscored stays null (never 0)', () => {
+  const h = createV2Harness();
+  setupClass(h, 'ม.4/1', 5, 60001);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'NET-01' });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+  const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '60001', deviceId: 'net-dev-1' });
+
+  // Simulate BUSY lock contention
+  h.setForceBusy(true);
+  const busyRes = h.api('v2_submitPre', {
+    sessionId: s.sessionId, studentId: '60001', claimToken: c1.claimToken,
+    submissionKey: 'net-retry-key-0001', answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
+    predictPositionCm: 70, predictReason: 'ลองส่งใหม่'
+  });
+  assert.equal(busyRes.code, 'BUSY');
+  h.setForceBusy(false);
+
+  // Retry with exact same submissionKey succeeds once cleanly
+  const retryOk = h.ok('v2_submitPre', {
+    sessionId: s.sessionId, studentId: '60001', claimToken: c1.claimToken,
+    submissionKey: 'net-retry-key-0001', answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
+    predictPositionCm: 70, predictReason: 'ลองส่งใหม่'
+  });
+  assert.equal(retryOk.accepted, true);
+
+  // Paper fallback without verified answers keeps scores strictly null (NEVER 0!)
+  h.tOk('v2_recordPaperFallback', { sessionId: s.sessionId, studentId: '60002', target: 'pre', verified: false });
+  const dash = h.tOk('v2_dashboard', { sessionId: s.sessionId });
+  const paperSt = dash.students.find(st => st.studentId === '60002');
+  assert.equal(paperSt.preSource, 'paper_unscored');
+  assert.equal(paperSt.preRawScore, null);
+  assert.deepEqual(paperSt.preCorrect, [null, null, null]);
+
+  // Denominator 0 paired outcomes return null (never 0%)
+  assert.equal(dash.pairedOutcomes.pairedItems[0].pairedN, 0);
+  assert.equal(dash.pairedOutcomes.pairedItems[0].beforePct, null);
+  assert.equal(dash.pairedOutcomes.pairedItems[0].afterPct, null);
+});
+
+test('PERF-02: with 10 rounds present, active dashboard/snapshot/projection read ONLY selected round tabs (zero historical scans)', () => {
+  const h = createV2Harness({ maxSessions: 10 });
+  setupClass(h, 'ม.4/1', 10, 70001);
+  let lastSession = null;
+  for (let i = 1; i <= 10; i++) {
+    lastSession = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: `Perf Round ${i}` });
+  }
+  assert.equal(lastSession.tabName, 'R010');
+  const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '70001', deviceId: 'perf-dev-1' });
+
+  // Reset telemetry and invoke dashboard, projection, and student snapshot for R010
+  h.book.resetStats();
+  h.tOk('v2_dashboard', { sessionId: lastSession.sessionId });
+  h.tOk('v2_projection', { sessionId: lastSession.sessionId });
+  h.ok('v2_studentSnapshot', { sessionId: lastSession.sessionId, studentId: '70001', claimToken: c1.claimToken });
+
+  const readTabs = Object.keys(h.book.stats.tabReads);
+  // Assert NO historical R001..R009 tabs were ever read!
+  for (let old = 1; old <= 9; old++) {
+    const prefix = 'R' + String(old).padStart(3, '0') + '_';
+    const touched = readTabs.filter(t => t.startsWith(prefix));
+    assert.equal(touched.length, 0, `Historical tab unexpectedly read during active poll: ${touched.join(', ')}`);
+  }
+  // Confirm active R010 tabs were read
+  assert.ok(readTabs.includes('R010_Responses'));
+});
+
+test('POST-01 & extra edge cases: 30 concurrent Postcheck submits, splitPredictGate, verified paper grading, interventions, WebP upload, legacy read-only & fail-closed config', () => {
+  const h = createV2Harness();
+  const roster = setupClass(h, 'ม.4/1', 30, 80001);
+
+  // Seed legacy MC_Sessions & MC_Submissions to confirm read-only preservation
+  const legSess = h.book.insertSheet('MC_Sessions');
+  legSess.getRange(1, 1, 2, 2).setValues([
+    ['recordId', 'recordJson'],
+    ['legacy-1', JSON.stringify({ sessionId: 'legacy-1', classroom: 'ม.4/1', state: 'ARCHIVED', openedAt: 1700000000000, paperFallbackCount: 2 })]
+  ]);
+  const legSub = h.book.insertSheet('MC_Submissions');
+  legSub.getRange(1, 1, 2, 2).setValues([
+    ['recordId', 'recordJson'],
+    ['legacy-1:1', JSON.stringify({ sessionId: 'legacy-1', studentNo: 1, answers: {} })]
+  ]);
+
+  const legacySummary = h.tOk('v2_legacySummary');
+  assert.equal(legacySummary.available, true);
+  assert.equal(legacySummary.sessions.length, 1);
+  assert.equal(legacySummary.sessions[0].submittedCount, 1);
+
+  // Create session with splitPredictGate=true
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'Edge Suite', splitPredictGate: true });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+
+  const c0 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[0].student_id, deviceId: 'edev-0' });
+  // Cannot submit while Q4 is locked
+  assert.equal(h.api('v2_submitPre', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c0.claimToken,
+    submissionKey: 'split-locked-key-01', answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
+    predictPositionCm: 70, predictReason: 'locked test'
+  }).code, 'PREDICT_LOCKED');
+
+  // Teacher unlocks Q4 without forcing a second login!
+  h.tOk('v2_updateConfig', { sessionId: s.sessionId, unlockPredictQ4: true });
+  h.ok('v2_submitPre', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c0.claimToken,
+    submissionKey: 'split-unlocked-key-01', answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
+    predictPositionCm: 70, predictReason: 'unlocked ok'
+  });
+
+  // Teacher records verified paper fallback for student 1 with actual canonical answers -> graded!
+  h.tOk('v2_recordPaperFallback', {
+    sessionId: s.sessionId, studentId: roster[1].student_id, target: 'pre', verified: true,
+    canonicalAnswers: { 'PRE-1': 'CORRECT_ARM', 'PRE-2': 'CCW', 'PRE-3': 'EQ_SUM_MOMENTS' },
+    predictPositionCm: 70, predictReason: 'กระดาษจริง'
+  });
+  // Teacher records intervention note
+  const intv = h.tOk('v2_recordIntervention', {
+    sessionId: s.sessionId, studentId: roster[0].student_id,
+    note: 'สับสนตำแหน่งสเกลกับแขนโมเมนต์', strategy: 'ให้ชี้ระยะจากจุดหมุน 50 cm บนไม้เมตรจริง', followUp: 'ตอบถูกในรอบหลัง'
+  });
+  assert.equal(intv.interventions.length, 1);
+
+  // Move to GROUP_UPLOAD and test WebP magic bytes + optional teacher post-class revision image
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_REGISTER' });
+  h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c0.claimToken, groupId: 'G01', memberIds: [roster[0].student_id] });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_UPLOAD' });
+
+  const webpB64 = Buffer.from([
+    0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+    0x56, 0x50, 0x38, 0x20, 0x18, 0x00, 0x00, 0x00
+  ]).toString('base64');
+  const upWebp = h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c0.claimToken,
+    page: 1, mimeType: 'image/webp', base64Data: webpB64, uploadKey: 'webp-test-0001'
+  });
+  assert.equal(upWebp.ok, true);
+
+  // Teacher uploads optional post-class revision photo (student denied for revision kind!)
+  assert.equal(h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c0.claimToken,
+    groupId: 'G01', page: 1, kind: 'revision', mimeType: 'image/webp', base64Data: webpB64, uploadKey: 'stu-rev-denied'
+  }).code, 'TEACHER_DENIED');
+  const tRev = h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, groupId: 'G01', page: 1, kind: 'revision',
+    mimeType: 'image/webp', base64Data: webpB64, uploadKey: 'tchr-rev-ok-01'
+  }, h.getTeacherToken());
+  assert.equal(tRev.ok, true);
+
+  // 30 concurrent learners submit Postcheck + Exit Ticket!
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'B_PRACTICE' });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'POST_OPEN' });
+  const postReceipts = new Set();
+  for (let i = 0; i < 30; i++) {
+    const st = roster[i];
+    const token = i === 0
+      ? c0.claimToken
+      : h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: st.student_id, deviceId: 'edev-' + i }).claimToken;
+    const pr = h.ok('v2_submitPost', {
+      sessionId: s.sessionId, studentId: st.student_id, claimToken: token,
+      submissionKey: 'conc-post-' + st.student_id + '-01',
+      answers: { 'POST-1': 'O1', 'POST-2': 'O2', 'POST-3': 'O3', 'POST-4': 'O4' },
+      selfAssess: 'INDEPENDENT',
+      nextStep: 'ทบทวนโจทย์สมดุล'
+    });
+    assert.equal(pr.accepted, true);
+    assert.equal(pr.postRawScore, undefined);
+    postReceipts.add(pr.receipt);
+  }
+  assert.equal(postReceipts.size, 30);
+
+  // Verify legacy MC_Sessions untouched
+  assert.equal(h.book.getSheetByName('MC_Sessions').getLastRow(), 2);
+
+  // Verify fail-closed when ML_SPREADSHEET_ID is absent
+  h.scriptProps.delete('ML_SPREADSHEET_ID');
+  assert.equal(h.api('v2_roomsStatus').code, 'NOT_CONFIGURED');
+});
