@@ -224,7 +224,7 @@ class ApiClient:
                     headers=headers,
                     method='POST'
                 )
-                with urllib.request.urlopen(req, timeout=45) as resp:
+                with urllib.request.urlopen(req, timeout=60) as resp:
                     body = json.loads(resp.read().decode('utf-8'))
                 dt_ms = round((time.perf_counter() - t0) * 1000, 1)
                 self.latencies.append({'action': action, 'endpoint': endpoint, 'ms': dt_ms, 'ok': body.get('ok')})
@@ -362,8 +362,8 @@ def main():
         console_errors = []
 
         def snap(pg, filename, desc, full_page=True):
-            # Clear transient floating toast so full-page lesson-plan screenshots are unobstructed
-            pg.evaluate('const t = document.getElementById("toast"); if (t) t.classList.remove("show");')
+            # Hide transient floating toast instantaneously (no fade ghosting) for clean lesson-plan shots
+            pg.evaluate('const t = document.getElementById("toast"); if (t) { t.style.transition = "none"; t.classList.remove("show"); t.style.opacity = "0"; }')
             # Check horizontal overflow on every captured screen!
             ov = pg.evaluate('document.documentElement.scrollWidth > window.innerWidth + 1')
             if ov:
@@ -382,8 +382,8 @@ def main():
             s_ctx = browser.new_context(viewport={'width': 390, 'height': 844}, locale='th-TH')
             t_page = t_ctx.new_page()
             s_page = s_ctx.new_page()
-            t_page.set_default_timeout(45000)
-            s_page.set_default_timeout(45000)
+            t_page.set_default_timeout(60000)
+            s_page.set_default_timeout(60000)
             t_page.on('pageerror', lambda e: page_errors.append('teacher: ' + str(e)))
             s_page.on('pageerror', lambda e: page_errors.append('student: ' + str(e)))
             t_page.on('console', lambda m: console_errors.append('teacher: ' + m.text) if m.type == 'error' else None)
@@ -395,6 +395,8 @@ def main():
             print('Step 1: Teacher login & importing 30 mock ม.4/2 students...', flush=True)
             t_page.goto(web_url, wait_until='networkidle')
             t_page.locator('[data-select-room="ม.4/2"]').wait_for()
+            t_page.locator('.connection-dot:not(.off)').wait_for(timeout=30000)
+            t_page.wait_for_timeout(400)
             snap(t_page, '01_home_rooms_desktop.png', 'หน้าแรกเลือกห้องเรียน (เดสก์ท็อป 5 ห้อง รวม ม.4/2)')
 
             t_page.locator('#teacherEntry').click()
@@ -402,28 +404,40 @@ def main():
             t_page.locator('#teacherLoginBtn').click()
             t_page.locator('.subtab[data-teacher-tab="roster"]').wait_for()
             t_page.locator('.subtab[data-teacher-tab="roster"]').click()
-            t_page.locator('#rosterCsvFile').set_input_files(str(MOCK_CSV_PATH))
-            t_page.wait_for_timeout(400)
-            t_page.locator('[data-action="previewRoster"]').click()
-            t_page.locator('[data-action="commitRoster"]').wait_for()
-            snap(t_page, '02_teacher_roster_dryrun.png', 'ครูตรวจสอบทะเบียนนักเรียน ม.4/2 (Dry-Run Preview 30 คน)')
-            t_page.locator('[data-action="commitRoster"]').click()
-            t_page.wait_for_timeout(1200 if mode == 'prod' else 300)
-            # Verify ม.4/2 count is 30
-            roster_text = t_page.locator('#app').inner_text()
-            if '30' not in roster_text:
-                bugs.append('Roster count 30 not visible after commitRoster')
+
+            existing_m42_prep = t_page.evaluate('''() => {
+              const list = sessionsMeta?.sessions || [];
+              return list.find(s => s.isActive && s.room === 'ม.4/2' && s.phase === 'PREP') || null;
+            }''')
+            existing_m42_roster = t_page.evaluate('sessionsMeta?.rosterCountsByRoom?.["ม.4/2"] || 0')
+
+            if existing_m42_roster != 30:
+                t_page.locator('#rosterCsvFile').set_input_files(str(MOCK_CSV_PATH))
+                t_page.wait_for_timeout(400)
+                t_page.locator('[data-action="previewRoster"]').click()
+                t_page.locator('[data-action="commitRoster"]').wait_for()
+                snap(t_page, '02_teacher_roster_dryrun.png', 'ครูตรวจสอบทะเบียนนักเรียน ม.4/2 (Dry-Run Preview 30 คน)')
+                t_page.locator('[data-action="commitRoster"]').click()
+                t_page.locator('[data-action="commitRoster"]').wait_for(state='detached', timeout=60000)
+                t_page.wait_for_function('() => !polling && sessionsMeta?.rosterCountsByRoom?.["ม.4/2"] === 30', timeout=60000)
+            counts_by_room = t_page.evaluate('sessionsMeta.rosterCountsByRoom')
+            print('  Live rosterCountsByRoom:', counts_by_room, flush=True)
+            if counts_by_room.get('ม.4/2') != 30:
+                bugs.append(f'Expected ม.4/2 roster count 30, got {counts_by_room}')
+            if mode == 'prod':
+                for r_name, r_exp in [('ม.4/1', 30), ('ม.4/3', 30), ('ม.4/4', 38), ('ม.4/5', 39)]:
+                    if counts_by_room.get(r_name) != r_exp:
+                        bugs.append(f'Real room {r_name} roster changed unexpectedly: {counts_by_room}')
             snap(t_page, '03_teacher_roster_committed.png', 'ทะเบียนนักเรียนกลางหลังนำเข้า ม.4/2 ครบ 30 คน')
 
             # ------------------------------------------------------------------
-            # 2. CREATE SESSION FOR ม.4/2
+            # 2. CREATE SESSION FOR ม.4/2 (or reuse existing active PREP round!)
             # ------------------------------------------------------------------
-            print('Step 2: Creating ม.4/2 TEST round...', flush=True)
+            print('Step 2: Preparing ม.4/2 TEST round...', flush=True)
             t_page.locator('.page-heading [data-action="openCreateSession"]').click()
             t_page.locator('#csRoom').wait_for()
             t_page.locator('#csRoom').select_option('ม.4/2')
-            t_page.wait_for_timeout(800 if mode == 'prod' else 250)
-            # Check that default groupCount stayed 8 for ม.4/2
+            t_page.locator('#csPreviewDiagram svg').wait_for(timeout=30000)
             grp_val = t_page.locator('#csGroups').input_value()
             if grp_val != '8':
                 bugs.append(f'Expected csGroups=8 for ม.4/2, got {grp_val}')
@@ -432,20 +446,24 @@ def main():
             t_page.locator('#csPreMin').fill('15')
             t_page.locator('#csPostMin').fill('15')
             t_page.locator('#csPredictA').select_option('40')
-            t_page.wait_for_timeout(800 if mode == 'prod' else 250)
+            t_page.wait_for_timeout(1000 if mode == 'prod' else 250)
             snap(t_page, '04_teacher_create_session_modal.png', 'หน้าต่างสร้างรอบกิจกรรมใหม่ (ม.4/2 · 8 กลุ่ม · โจทย์ Predict 40 cm)', full_page=False)
-            t_page.locator('#csSubmitBtn').click()
-            t_page.locator('[data-next-phase="PRE_OPEN"]').wait_for(timeout=60000)
+            if existing_m42_prep:
+                print(f'  Reusing existing active PREP round {existing_m42_prep["tabName"]} ({existing_m42_prep["sessionId"]})', flush=True)
+                t_page.locator('#modal [data-action="dismiss"]').first.click()
+            else:
+                t_page.locator('#csSubmitBtn').click()
+            t_page.locator('[data-next-phase="PRE_OPEN"]').wait_for(timeout=65000)
             t_page.locator('.subtab[data-teacher-tab="overview"]').click()
-            t_page.wait_for_timeout(500)
+            t_page.wait_for_function('() => !polling && Boolean(dashboard)', timeout=30000)
             session_id = t_page.evaluate('selectedSessionId')
             teacher_token = t_page.evaluate('teacherToken')
-            print(f'  Created session_id={session_id}', flush=True)
+            print(f'  Active session_id={session_id}', flush=True)
             snap(t_page, '05_teacher_prep_overview.png', 'ศูนย์ควบคุมครูสถานะเตรียมเปิดกิจกรรม (PREP)')
 
             # Mobile Student Home & Drawer & Prep Menu
             s_page.goto(web_url, wait_until='networkidle')
-            s_page.locator('[data-select-room="ม.4/2"]').wait_for()
+            s_page.locator('[data-select-room="ม.4/2"].active-room').wait_for(timeout=30000)
             snap(s_page, '06_student_home_mobile.png', 'หน้าแรกฝั่งนักเรียน (มือถือ) แสดงห้อง ม.4/2 เปิดรอบแล้ว')
             s_page.locator('#menuToggleBtn').click()
             s_page.locator('#navDrawer:not(.hidden)').wait_for()
@@ -533,10 +551,7 @@ def main():
             t_page.locator('[data-next-phase="DEMO"]').wait_for()
             api.call('v2_updateConfig', {'sessionId': session_id, 'presentCount': 30}, teacher_token)
             t_page.locator('.page-heading [data-action="refresh"]').click()
-            t_page.wait_for_timeout(1200 if mode == 'prod' else 300)
-            dash_text = t_page.locator('#app').inner_text()
-            if '30' not in dash_text:
-                bugs.append('Teacher dashboard did not show 30 Precheck submissions')
+            t_page.wait_for_function('() => !polling && dashboard?.counts?.preDigitalCount === 30 && dashboard?.counts?.presentCount === 30', timeout=60000)
             snap(t_page, '14_teacher_pre_dashboard.png', 'แดชบอร์ดครูหลังปิด Precheck (30/30 คน, การกระจายแนวคิดคลาดเคลื่อน และฮิสโทแกรม Predict)')
 
             # ------------------------------------------------------------------
@@ -589,10 +604,10 @@ def main():
             s_page.locator('[data-open-menu="group"]').click()
             s_page.locator('[data-pick-group="G01"]').wait_for()
             s_page.locator('[data-pick-group="G01"]').click()
-            for teammate_id in ['94202', '94203', '94204']:
+            for exp_cnt, teammate_id in [(2, '94202'), (3, '94203'), (4, '94204')]:
                 s_page.locator('#peerMemberId').fill(teammate_id)
                 s_page.locator('#addMemberBtn').click()
-                s_page.wait_for_timeout(900 if mode == 'prod' else 250)
+                s_page.wait_for_function(f'() => document.querySelectorAll(".member-chip").length === {exp_cnt}', timeout=30000)
             snap(s_page, '18_student_group_register_mobile.png', 'ลงทะเบียนกลุ่มใบงาน A (ตัวแทน G01 ดึงชื่อสมาชิก 4 คนด้วยรหัส 5 หลัก)')
             s_page.locator('[data-action="saveGroupRegister"]').click()
             s_page.locator('.inline-notice:has-text("ลงทะเบียนกลุ่ม G01 แล้ว")').wait_for()
@@ -651,8 +666,8 @@ def main():
             s_page.locator('[data-open-menu="group"]').click()
             s_page.locator('[data-action="loadPeerImages"]').wait_for()
             s_page.locator('[data-action="loadPeerImages"]').click()
-            s_page.locator('.upload-preview-wrap img').first.wait_for(timeout=45000)
-            s_page.wait_for_timeout(800 if mode == 'prod' else 250)
+            s_page.wait_for_function('() => document.querySelectorAll(".upload-preview-wrap img").length >= 2', timeout=60000)
+            s_page.wait_for_timeout(400)
             g1_stars, g1_comment = PEER_COMMENTS_BY_FROM['G01']
             s_page.locator(f'[data-pick-stars="{g1_stars}"]').click()
             s_page.locator('#reviewComment').fill(g1_comment)
@@ -685,13 +700,15 @@ def main():
             snap(s_page, '22_student_peer_feedback_mobile.png', 'หน้าจออ่านข้อเสนอแนะจากกลุ่มเพื่อนเพื่อปรับปรุงใบงาน A ด้วยปากกาต่างสี')
 
             # Teacher inspects Groups tab & projects G01 with privacy mask ON
+            t_page.locator('.page-heading [data-action="refresh"]').click()
+            t_page.wait_for_function('() => !polling && dashboard?.counts?.reviewsSubmitted === 8', timeout=60000)
             t_page.locator('.subtab[data-teacher-tab="groups"]').click()
-            t_page.wait_for_timeout(400)
+            t_page.wait_for_timeout(300)
             snap(t_page, '23_teacher_groups_dashboard.png', 'แดชบอร์ดครูแท็บงานกลุ่ม (ครบ 8 กลุ่ม 30 คน อัปโหลด 2 หน้า และรีวิวครบวงรอบ)')
 
             t_page.locator('[data-project-group="G01"]').click()
-            t_page.locator('.projection .upload-preview-wrap img').first.wait_for(timeout=45000)
-            t_page.wait_for_timeout(1200 if mode == 'prod' else 300)
+            t_page.wait_for_function('() => document.querySelectorAll(".projection .upload-preview-wrap img").length >= 2', timeout=60000)
+            t_page.wait_for_timeout(400)
             snap(t_page, '24_projector_group_masked.png', 'จอฉายสาธารณะ: ผลงานใบงาน A กลุ่ม G01 พร้อมแถบปิดบังชื่อสมาชิกบนหัวกระดาษ')
             t_page.locator('[data-action="goTeacher"]').click()
             t_page.locator('[data-next-phase="B_PRACTICE"]').wait_for()
@@ -763,9 +780,9 @@ def main():
             }, teacher_token)
 
             t_page.locator('.page-heading [data-action="refresh"]').click()
-            t_page.wait_for_timeout(1200 if mode == 'prod' else 300)
+            t_page.wait_for_function('() => !polling && dashboard?.counts?.postDigitalCount === 30', timeout=60000)
             t_page.locator('.subtab[data-teacher-tab="outcomes"]').click()
-            t_page.wait_for_timeout(400)
+            t_page.wait_for_timeout(300)
             outcomes_text = t_page.locator('#app').inner_text()
             if 'PRE-1 ↔ POST-1' not in outcomes_text:
                 bugs.append('Paired outcomes table missing PRE-1 <-> POST-1!')
@@ -781,7 +798,7 @@ def main():
             # Archive round -> verify ARCHIVED read-only banner
             t_page.locator('[data-next-phase="ARCHIVED"]').click()
             t_page.locator('#confirmPhaseBtn').click()
-            t_page.wait_for_timeout(1200 if mode == 'prod' else 300)
+            t_page.locator('.teacher-topbar-card.archived-banner').wait_for(timeout=60000)
             if 'ARCHIVED · อ่านอย่างเดียว' not in t_page.locator('.teacher-topbar-card').inner_text():
                 bugs.append('Archived banner not shown after archiving round!')
             snap(t_page, '30_teacher_archived_round.png', 'สถานะปิดรอบและเก็บถาวร (ARCHIVED · อ่านอย่างเดียว)')

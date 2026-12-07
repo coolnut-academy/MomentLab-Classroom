@@ -241,7 +241,8 @@ function mlRateLimit_(bucket, keyPart, maxCount, windowSec) {
 /** Ensure a sheet exists with all required headers (auto-heals missing trailing headers). */
 function mlEnsureSheet_(book, name, headers, textCols) {
   var sheet = book.getSheetByName(name);
-  if (!sheet) {
+  var isNew = !sheet;
+  if (isNew) {
     sheet = book.insertSheet(name);
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet.setFrozenRows(1);
@@ -260,15 +261,17 @@ function mlEnsureSheet_(book, name, headers, textCols) {
     if (!existing.length || !existing[0]) {
       sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
       sheet.setFrozenRows(1);
+      isNew = true;
     } else if (missing.length) {
       var startCol = existing.length + 1;
       if (startCol + missing.length - 1 > sheet.getMaxColumns()) {
         sheet.insertColumnsAfter(sheet.getMaxColumns(), startCol + missing.length - 1 - sheet.getMaxColumns());
       }
       sheet.getRange(1, startCol, 1, missing.length).setValues([missing]);
+      isNew = true;
     }
   }
-  if (textCols && textCols.length && sheet.getMaxRows() > 1) {
+  if (isNew && textCols && textCols.length && sheet.getMaxRows() > 1) {
     var actualHeaders = mlSheetHeaders_(sheet);
     textCols.forEach(function (colName) {
       var idx = actualHeaders.indexOf(colName);

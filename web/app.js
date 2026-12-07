@@ -113,7 +113,8 @@ function rpc(action, data = {}, endpoint = 'api') {
   return new Promise((resolve, reject) => {
     if (!HAS_BACKEND) { reject(makeErr('NO_BACKEND')); return; }
     const sent = Date.now();
-    const timeoutMs = endpoint === 'apiUpload' ? 45000 : 20000;
+    const heavyActions = ['v2_createSession', 'v2_importRosterCommit', 'v2_exportRound', 'v2_recoverFailedSession'];
+    const timeoutMs = (endpoint === 'apiUpload' || heavyActions.includes(action)) ? 60000 : 25000;
 
     if (HAS_GAS) {
       let settled = false;
@@ -2005,8 +2006,8 @@ async function openCreateSessionModal() {
       <label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px">
         <input type="checkbox" id="csSplitQ4"> แยกล็อกข้อ 4 (Predict) ให้ครูกดปลดล็อกระหว่างทำ
       </label>
-      <div id="csPreviewDiagram" style="margin-top:12px">${createPreviewSpec ? renderPredictDiagram(createPreviewSpec, { dark: false, revealPosCm: createPreviewSpec.expectedPosCm }) : ''}</div>
-      <div class="btn-row" style="justify-content:flex-end">
+      <div id="csPreviewDiagram" style="margin-top:10px;max-width:500px;margin-left:auto;margin-right:auto">${createPreviewSpec ? renderPredictDiagram(createPreviewSpec, { dark: false, revealPosCm: createPreviewSpec.expectedPosCm }) : ''}</div>
+      <div class="btn-row" style="justify-content:flex-end;margin-top:12px">
         <button class="button" type="button" data-action="dismiss">ยกเลิก</button>
         <button class="button primary" type="submit" id="csSubmitBtn">${icon('plus')} ยืนยันสร้างรอบใหม่</button>
       </div>
@@ -2029,6 +2030,7 @@ async function openCreateSessionModal() {
   };
   $('#csPredictA').onchange = updatePreview;
 
+  const createRequestId = uuid();
   $('#createSessionForm').onsubmit = async e => {
     e.preventDefault();
     const b = $('#csSubmitBtn');
@@ -2036,7 +2038,7 @@ async function openCreateSessionModal() {
     try {
       const aVal = $('#csPredictA').value;
       const created = await rpc('v2_createSession', {
-        requestId: uuid(),
+        requestId: createRequestId,
         room: $('#csRoom').value,
         purpose: $('#csPurpose').value,
         label: $('#csLabel').value.trim(),

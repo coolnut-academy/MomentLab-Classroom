@@ -411,6 +411,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   box-shadow: var(--glass-shadow);
 }
 .card-box { border-radius: 24px; padding: 26px; max-width: 720px; margin: 0 auto; }
+dialog { max-height: 92vh; overflow: auto; }
+.dialog-body { padding: 18px 22px; }
 .panel { border-radius: 22px; overflow: hidden; }
 .panel-header { border-bottom: 1px solid rgba(191, 219, 254, 0.55); background: rgba(239, 246, 255, 0.45); }
 .panel-tag { background: #dbeafe; color: #1e40af; font-weight: 700; border-radius: 999px; padding: 4px 10px; font-size: 0.72rem; }
