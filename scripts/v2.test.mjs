@@ -965,3 +965,185 @@ test('Room ม.4/2 (test-on-product): 30 mock students, room normalization 4/2, 
   assert.equal(proj.session.preDurationMs, 360000);
   assert.equal(proj.session.postDurationMs, 300000);
 });
+
+test('GRP-EDIT: student delete/reopen/repost during GROUP_UPLOAD + teacher single-group unlock during PEER_REVIEW + strict lock after GROUP_DISCUSS', () => {
+  const h = createV2Harness();
+  const roster = setupClass(h, 'ม.4/1', 10, 95101);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'Group Edit QA' });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_REGISTER' });
+
+  const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[0].student_id, deviceId: 'edit-dev-01' });
+  const c2 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[3].student_id, deviceId: 'edit-dev-02' });
+  h.ok('v2_registerGroup', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    groupId: 'G01', memberIds: [roster[0].student_id, roster[1].student_id]
+  });
+  h.ok('v2_registerGroup', {
+    sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken,
+    groupId: 'G02', memberIds: [roster[3].student_id, roster[4].student_id]
+  });
+
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_UPLOAD' });
+
+  const imgBlurry1 = createSyntheticJpegBase64('BLURRY-P1');
+  const imgSharp1 = createSyntheticJpegBase64('SHARP-P1');
+  const imgWrong2 = createSyntheticPngBase64('WRONG-P2');
+  const imgFixed2 = createSyntheticPngBase64('FIXED-P2');
+
+  // 1. Stage Page 1 -> Delete Page 1 -> Verify Drive file trashed & status reverts to EMPTY
+  const up1 = h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    page: 1, mimeType: 'image/jpeg', base64Data: imgBlurry1, uploadKey: 'edit-p1-blurry'
+  });
+  assert.equal(up1.ok, true);
+  assert.equal(up1.data.uploadStatus, 'PARTIAL');
+
+  // Cross-group delete attempt MUST be rejected
+  assert.equal(h.api('v2_deleteGroupPage', {
+    sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken,
+    groupId: 'G01', page: 1
+  }).code, 'ACCESS_DENIED');
+
+  const del1 = h.ok('v2_deleteGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    groupId: 'G01', page: 1
+  });
+  assert.equal(del1.deleted, true);
+  assert.equal(del1.uploadStatus, 'EMPTY');
+  assert.deepEqual(del1.pagesUploaded, [false, false]);
+  assert.equal(h.drive.files.get(up1.data.fileId).trashed, true);
+
+  // Idempotent delete on already-empty slot succeeds cleanly
+  const del1Again = h.ok('v2_deleteGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    page: 1
+  });
+  assert.equal(del1Again.idempotent, true);
+
+  // 2. Upload both pages & finalize G01 and G02
+  const up1b = h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    page: 1, mimeType: 'image/jpeg', base64Data: imgBlurry1, uploadKey: 'edit-p1-v2'
+  });
+  const up2a = h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    page: 2, mimeType: 'image/png', base64Data: imgWrong2, uploadKey: 'edit-p2-wrong'
+  });
+  assert.equal(up1b.ok, true);
+  assert.equal(up2a.ok, true);
+  const fin1 = h.ok('v2_finalizeGroup', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(fin1.finalized, true);
+
+  for (const pg of [1, 2]) {
+    assert.equal(h.apiUpload('v2_uploadGroupPage', {
+      sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken,
+      page: pg, mimeType: 'image/jpeg', base64Data: imgSharp1, uploadKey: `g2-p${pg}-init`
+    }).ok, true);
+  }
+  h.ok('v2_finalizeGroup', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken });
+
+  // Direct delete on FINALIZED group MUST still be blocked with GROUP_LOCKED!
+  assert.equal(h.api('v2_deleteGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken, page: 2
+  }).code, 'GROUP_LOCKED');
+
+  // Cross-group reopen MUST be rejected
+  assert.equal(h.api('v2_reopenGroupUpload', {
+    sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken, groupId: 'G01'
+  }).code, 'ACCESS_DENIED');
+
+  // 3. Student self-reopens during GROUP_UPLOAD, deletes wrong Page 2, uploads fixed Page 2, re-finalizes!
+  const reopen1 = h.ok('v2_reopenGroupUpload', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken, groupId: 'G01'
+  });
+  assert.equal(reopen1.reopened, true);
+  assert.equal(reopen1.uploadStatus, 'STAGED_BOTH');
+
+  const del2 = h.ok('v2_deleteGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken, page: 2
+  });
+  assert.equal(del2.uploadStatus, 'PARTIAL');
+  assert.equal(h.drive.files.get(up2a.data.fileId).trashed, true);
+
+  const up2b = h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    page: 2, mimeType: 'image/png', base64Data: imgFixed2, uploadKey: 'edit-p2-fixed'
+  });
+  assert.equal(up2b.ok, true);
+  assert.equal(up2b.data.uploadStatus, 'STAGED_BOTH');
+
+  const fin2 = h.ok('v2_finalizeGroup', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(fin2.finalized, true);
+  assert.notEqual(fin2.receipt, fin1.receipt);
+
+  // Verify cold-read returns the newly uploaded fixed image
+  const fetched2 = h.ok('v2_getGroupImage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken, groupId: 'G01', page: 2
+  });
+  assert.equal(fetched2.dataUrl, 'data:image/png;base64,' + imgFixed2);
+
+  // 4. Advance to PEER_REVIEW: student self-reopen MUST be denied (NOT_OPEN)!
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PEER_REVIEW' });
+  assert.equal(h.api('v2_reopenGroupUpload', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken
+  }).code, 'NOT_OPEN');
+
+  // Unauthorized student passing asTeacher:true to apiUpload MUST fail with TEACHER_DENIED
+  assert.equal(h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, groupId: 'G01', page: 1, kind: 'pre', asTeacher: true,
+    mimeType: 'image/jpeg', base64Data: imgSharp1, uploadKey: 'spoof-tchr-01'
+  }).code, 'TEACHER_DENIED');
+
+  // Teacher unlocks ONLY G01 during PEER_REVIEW (G02 stays locked!)
+  const tReopen = h.tOk('v2_teacherReopenGroupUpload', { sessionId: s.sessionId, groupId: 'G01' });
+  assert.equal(tReopen.reopened, true);
+  assert.equal(tReopen.teacherEditUnlocked, true);
+
+  const snapG1 = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  const snapG2 = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken });
+  assert.equal(snapG1.group.myGroup.canEditUpload, true);
+  assert.equal(snapG1.group.myGroup.teacherEditUnlocked, true);
+  assert.equal(snapG2.group.myGroup.canEditUpload, false);
+
+  // G02 still cannot delete or upload
+  assert.equal(h.api('v2_deleteGroupPage', {
+    sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken, page: 1
+  }).code, 'NOT_OPEN');
+
+  // G01 replaces blurry Page 1 and re-finalizes -> teacher unlock clears automatically!
+  const up1Sharp = h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    page: 1, mimeType: 'image/jpeg', base64Data: imgSharp1, uploadKey: 'edit-p1-sharp-peer'
+  });
+  assert.equal(up1Sharp.ok, true);
+  assert.equal(h.drive.files.get(up1b.data.fileId).trashed, true);
+
+  const fin3 = h.ok('v2_finalizeGroup', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(fin3.finalized, true);
+  const snapG1After = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(snapG1After.group.myGroup.canEditUpload, false);
+  assert.equal(snapG1After.group.myGroup.teacherEditUnlocked, false);
+
+  // 5. Teacher direct delete + upload + finalize flow on G02 during PEER_REVIEW
+  h.tOk('v2_teacherReopenGroupUpload', { sessionId: s.sessionId, groupId: 'G02' });
+  const tDel = h.tOk('v2_teacherDeleteGroupPage', { sessionId: s.sessionId, groupId: 'G02', page: 2 });
+  assert.equal(tDel.uploadStatus, 'PARTIAL');
+  const tUp = h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, groupId: 'G02', page: 2, kind: 'pre', asTeacher: true,
+    mimeType: 'image/png', base64Data: imgFixed2, uploadKey: 'tchr-fix-g2-p2'
+  }, h.getTeacherToken());
+  assert.equal(tUp.ok, true);
+  const tFin = h.tOk('v2_teacherFinalizeGroup', { sessionId: s.sessionId, groupId: 'G02' });
+  assert.equal(tFin.finalized, true);
+
+  // Verify zero orphan active Drive files (exactly 4 active files: 2 for G01 + 2 for G02!)
+  const activeFiles = [...h.drive.files.values()].filter(f => !f.trashed);
+  assert.equal(activeFiles.length, 4);
+
+  // 6. Advance to GROUP_DISCUSS: teacher reopen MUST fail with BAD_STATE (immutable pre-revision evidence!)
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_DISCUSS' });
+  assert.equal(h.tApi('v2_teacherReopenGroupUpload', { sessionId: s.sessionId, groupId: 'G01' }).code, 'BAD_STATE');
+  assert.equal(h.tApi('v2_teacherDeleteGroupPage', { sessionId: s.sessionId, groupId: 'G01', page: 1 }).code, 'BAD_STATE');
+});

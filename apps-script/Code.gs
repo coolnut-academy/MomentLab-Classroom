@@ -150,10 +150,10 @@ function apiUpload(request) {
     var data = request.data || {};
     if (action !== 'v2_uploadGroupPage') fail_('INVALID_REQUEST');
     var isTeacher = false;
-    if (request.teacherToken && data.kind === 'revision') {
+    if (request.teacherToken && (data.kind === 'revision' || data.asTeacher)) {
       requireTeacher_(request.teacherToken);
       isTeacher = true;
-    } else if (data.kind === 'revision') {
+    } else if (data.kind === 'revision' || data.asTeacher) {
       fail_('TEACHER_DENIED');
     }
     var book = mlBook_();
@@ -166,12 +166,13 @@ function apiUpload(request) {
 
 function dispatchV2_(action, data, teacherToken) {
   var publicRead = ['v2_roomsStatus', 'v2_lookupStudent', 'v2_studentSnapshot', 'v2_lookupPeerMember', 'v2_getGroupImage'];
-  var publicWrite = ['v2_confirmIdentity', 'v2_submitPre', 'v2_registerGroup', 'v2_finalizeGroup', 'v2_submitReview', 'v2_submitPost'];
+  var publicWrite = ['v2_confirmIdentity', 'v2_submitPre', 'v2_registerGroup', 'v2_deleteGroupPage', 'v2_reopenGroupUpload', 'v2_finalizeGroup', 'v2_submitReview', 'v2_submitPost'];
   var teacherRead = ['v2_listSessions', 'v2_previewPredict', 'v2_dashboard', 'v2_projection', 'v2_exportRound', 'v2_legacySummary', 'v2_importRosterPreview'];
   var teacherWrite = [
     'v2_schemaInit', 'v2_importRosterCommit', 'v2_createSession', 'v2_recoverFailedSession',
     'v2_setPhase', 'v2_closePhase', 'v2_updateConfig', 'v2_resetClaim',
-    'v2_teacherUpdateGroup', 'v2_remapPeers', 'v2_recordGroupPaperFallback',
+    'v2_teacherUpdateGroup', 'v2_teacherDeleteGroupPage', 'v2_teacherReopenGroupUpload', 'v2_teacherFinalizeGroup',
+    'v2_remapPeers', 'v2_recordGroupPaperFallback',
     'v2_recordPaperFallback', 'v2_recordIntervention'
   ];
 
@@ -221,6 +222,8 @@ function dispatchV2_(action, data, teacherToken) {
     if (action === 'v2_confirmIdentity') return mlConfirmIdentity_(book, data);
     if (action === 'v2_submitPre') return mlSubmitPre_(book, data);
     if (action === 'v2_registerGroup') return mlRegisterGroup_(book, data);
+    if (action === 'v2_deleteGroupPage') return mlDeleteGroupPage_(book, data, false);
+    if (action === 'v2_reopenGroupUpload') return mlReopenGroupUpload_(book, data, false);
     if (action === 'v2_finalizeGroup') return mlFinalizeGroup_(book, data);
     if (action === 'v2_submitReview') return mlSubmitReview_(book, data);
     if (action === 'v2_submitPost') return mlSubmitPost_(book, data);
@@ -234,6 +237,9 @@ function dispatchV2_(action, data, teacherToken) {
     if (action === 'v2_updateConfig') return mlUpdateSessionConfig_(book, data);
     if (action === 'v2_resetClaim') return mlResetClaim_(book, data);
     if (action === 'v2_teacherUpdateGroup') return mlTeacherUpdateGroup_(book, data);
+    if (action === 'v2_teacherDeleteGroupPage') return mlDeleteGroupPage_(book, data, true);
+    if (action === 'v2_teacherReopenGroupUpload') return mlReopenGroupUpload_(book, data, true);
+    if (action === 'v2_teacherFinalizeGroup') return mlTeacherFinalizeGroup_(book, data);
     if (action === 'v2_remapPeers') return mlRemapPeerAssignments_(book, data);
     if (action === 'v2_recordGroupPaperFallback') return mlRecordGroupPaperFallback_(book, data);
     if (action === 'v2_recordPaperFallback') return mlRecordPaperFallback_(book, data);

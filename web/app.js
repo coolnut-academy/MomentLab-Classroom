@@ -32,7 +32,10 @@ let groupUi = {
   selectedGroupId: '',
   members: [], // [{studentId, displayFirst, displayLast, displayNo, isRepresentative}]
   stagedPreviews: [null, null],
+  stagedFileIds: [null, null],
   uploadingPage: 0,
+  deletingPage: 0,
+  editingMembers: false,
   peerImages: [null, null],
   peerImagesLoadedFor: '',
   reviewStars: 0,
@@ -85,13 +88,39 @@ function resetGroupUi() {
     selectedGroupId: '',
     members: [],
     stagedPreviews: [null, null],
+    stagedFileIds: [null, null],
     uploadingPage: 0,
+    deletingPage: 0,
+    editingMembers: false,
     peerImages: [null, null],
     peerImagesLoadedFor: '',
     reviewStars: 0,
     reviewComment: '',
     pendingReview: null
   };
+}
+
+function syncGroupPreviewCache(myGroup) {
+  if (!myGroup) {
+    groupUi.stagedPreviews = [null, null];
+    groupUi.stagedFileIds = [null, null];
+    groupUi.editingMembers = false;
+    return;
+  }
+  if (myGroup.uploadStatus === 'FINALIZED') groupUi.editingMembers = false;
+  for (let i = 0; i < 2; i++) {
+    const uploaded = Boolean(myGroup.pagesUploaded?.[i]);
+    const serverFileId = myGroup.pageMeta?.[i]?.fileId || null;
+    if (!uploaded) {
+      groupUi.stagedPreviews[i] = null;
+      groupUi.stagedFileIds[i] = null;
+    } else if (groupUi.stagedFileIds[i] && serverFileId && groupUi.stagedFileIds[i] !== serverFileId) {
+      groupUi.stagedPreviews[i] = null;
+      groupUi.stagedFileIds[i] = null;
+    } else if (groupUi.stagedPreviews[i] && !groupUi.stagedFileIds[i] && serverFileId) {
+      groupUi.stagedFileIds[i] = serverFileId;
+    }
+  }
 }
 
 function serverNow() { return Date.now() + serverOffset; }
@@ -587,8 +616,9 @@ function renderGroupView() {
 
   const myGroup = gCtx.myGroup;
   const canRegister = ['GROUP_REGISTER', 'GROUP_UPLOAD'].includes(phase) && (!myGroup || myGroup.uploadStatus !== 'FINALIZED');
-  const canUpload = phase === 'GROUP_UPLOAD' && Boolean(myGroup);
-  const canReview = phase === 'PEER_REVIEW' && Boolean(myGroup);
+  const teacherUnlockedEdit = phase === 'PEER_REVIEW' && Boolean(myGroup?.canEditUpload) && myGroup?.uploadStatus !== 'FINALIZED';
+  const canUpload = (phase === 'GROUP_UPLOAD' && Boolean(myGroup)) || teacherUnlockedEdit;
+  const canReview = phase === 'PEER_REVIEW' && Boolean(myGroup) && !teacherUnlockedEdit;
   const canSeeFeedback = ['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase) && Boolean(myGroup);
 
   // Initialize member list with self if empty
@@ -609,8 +639,11 @@ function renderGroupView() {
 
   let bodyHtml = '';
 
-  // Section 1: Registration (shown during GROUP_REGISTER or if not yet registered)
-  if (phase === 'GROUP_REGISTER' || (phase === 'GROUP_UPLOAD' && !myGroup)) {
+  // Section 1: Registration (shown during GROUP_REGISTER, if not yet registered, or when editing members in GROUP_UPLOAD)
+  const showMemberEditor = phase === 'GROUP_REGISTER'
+    || (phase === 'GROUP_UPLOAD' && !myGroup)
+    || (phase === 'GROUP_UPLOAD' && Boolean(myGroup) && myGroup.uploadStatus !== 'FINALIZED' && myGroup.isRepresentative && groupUi.editingMembers);
+  if (showMemberEditor) {
     if (myGroup && !myGroup.isRepresentative) {
       bodyHtml = `
         <div class="card-box" style="max-width:780px">
@@ -630,24 +663,28 @@ function renderGroupView() {
         </div>
       `;
     } else {
+      const lockedToOwnGroup = Boolean(myGroup && groupUi.editingMembers);
+      if (lockedToOwnGroup) groupUi.selectedGroupId = myGroup.groupId;
       bodyHtml = `
       <div class="card-box" style="max-width:820px">
-        <h1>ลงทะเบียนกลุ่ม (ทำระหว่างเตรียมอุปกรณ์ใบงาน A)</h1>
-        <p>ตัวแทนกลุ่ม <strong>${esc(st.displayFirst)} ${esc(st.displayLast)}</strong> (รหัส ${esc(st.studentId)}) เลือกหมายเลขกลุ่มแล้วพิมพ์รหัส 5 หลักของสมาชิกทีละคน (แนะนำ ${gCtx.minGroupSize}–${gCtx.maxGroupSize} คน)</p>
+        <h1>${lockedToOwnGroup ? `แก้ไขสมาชิกกลุ่ม ${esc(myGroup.groupId)}` : 'ลงทะเบียนกลุ่ม (ทำระหว่างเตรียมอุปกรณ์ใบงาน A)'}</h1>
+        <p>ตัวแทนกลุ่ม <strong>${esc(st.displayFirst)} ${esc(st.displayLast)}</strong> (รหัส ${esc(st.studentId)}) ${lockedToOwnGroup ? 'สามารถเพิ่มหรือนำสมาชิกออกก่อนกดยืนยันส่งใบงาน A ได้' : `เลือกหมายเลขกลุ่มแล้วพิมพ์รหัส 5 หลักของสมาชิกทีละคน (แนะนำ ${gCtx.minGroupSize}–${gCtx.maxGroupSize} คน)`}</p>
 
-        <h3 style="margin-top:18px">1. เลือกหมายเลขกลุ่ม</h3>
-        <div class="group-slot-grid">
-          ${gCtx.slots.map(sl => {
-            const isSel = groupUi.selectedGroupId === sl.groupId;
-            const takenByOther = sl.registrationStatus !== 'OPEN' && !sl.isMine;
-            return `<button type="button" class="group-slot ${isSel ? 'selected' : ''} ${takenByOther ? 'taken' : ''}" data-pick-group="${esc(sl.groupId)}" ${takenByOther ? 'disabled' : ''}>
-              <strong>${esc(sl.groupId)}</strong>
-              <small>${sl.isMine ? 'กลุ่มของคุณ' : takenByOther ? `ลงทะเบียนแล้ว (${sl.memberCount} คน)` : 'ว่าง'}</small>
-            </button>`;
-          }).join('')}
-        </div>
+        ${lockedToOwnGroup ? '' : `
+          <h3 style="margin-top:18px">1. เลือกหมายเลขกลุ่ม</h3>
+          <div class="group-slot-grid">
+            ${gCtx.slots.map(sl => {
+              const isSel = groupUi.selectedGroupId === sl.groupId;
+              const takenByOther = (sl.registrationStatus !== 'OPEN' && !sl.isMine) || (Boolean(myGroup) && !sl.isMine);
+              return `<button type="button" class="group-slot ${isSel ? 'selected' : ''} ${takenByOther ? 'taken' : ''}" data-pick-group="${esc(sl.groupId)}" ${takenByOther ? 'disabled' : ''}>
+                <strong>${esc(sl.groupId)}</strong>
+                <small>${sl.isMine ? 'กลุ่มของคุณ' : sl.registrationStatus !== 'OPEN' ? `ลงทะเบียนแล้ว (${sl.memberCount} คน)` : 'ว่าง'}</small>
+              </button>`;
+            }).join('')}
+          </div>
+        `}
 
-        <h3 style="margin-top:18px">2. เพิ่มสมาชิกด้วยรหัสนักเรียน 5 หลัก</h3>
+        <h3 style="margin-top:18px">${lockedToOwnGroup ? 'เพิ่ม/นำออกสมาชิกด้วยรหัสนักเรียน 5 หลัก' : '2. เพิ่มสมาชิกด้วยรหัสนักเรียน 5 หลัก'}</h3>
         <form id="addMemberForm" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
           <input class="field" id="peerMemberId" type="text" inputmode="numeric" pattern="\\d{5}" maxlength="5" placeholder="รหัสเพื่อน 5 หลัก เช่น 94202" style="flex:1;min-width:180px" required>
           <button class="button" type="submit" id="addMemberBtn">${icon('plus')} ดึงชื่อจากทะเบียน</button>
@@ -666,17 +703,19 @@ function renderGroupView() {
         </div>
 
         <div class="btn-row">
-          <button class="button primary" data-action="saveGroupRegister" ${!groupUi.selectedGroupId || !canRegister ? 'disabled' : ''}>${icon('check')} ยืนยันลงทะเบียนกลุ่ม ${groupUi.selectedGroupId ? esc(groupUi.selectedGroupId) : ''}</button>
+          <button class="button primary" data-action="saveGroupRegister" ${!groupUi.selectedGroupId || !canRegister ? 'disabled' : ''}>${icon('check')} ${lockedToOwnGroup ? `บันทึกรายชื่อกลุ่ม ${esc(myGroup.groupId)}` : `ยืนยันลงทะเบียนกลุ่ม ${groupUi.selectedGroupId ? esc(groupUi.selectedGroupId) : ''}`}</button>
+          ${lockedToOwnGroup ? `<button class="button" type="button" data-action="toggleEditGroupMembers">${icon('back')} กลับไปหน้าแนบภาพ</button>` : ''}
         </div>
-        ${myGroup ? `<div class="inline-notice" style="margin-top:14px">ลงทะเบียนกลุ่ม <strong>${esc(myGroup.groupId)}</strong> แล้ว (${myGroup.members.length} คน) · รอครูเปิดช่วงแนบภาพใบงาน A</div>` : ''}
+        ${myGroup && !lockedToOwnGroup ? `<div class="inline-notice" style="margin-top:14px">ลงทะเบียนกลุ่ม <strong>${esc(myGroup.groupId)}</strong> แล้ว (${myGroup.members.length} คน) · รอครูเปิดช่วงแนบภาพใบงาน A</div>` : ''}
       </div>
     `;
     }
   } else if (canUpload) {
-    // Section 2: Upload 2 pages of Worksheet A
+    // Section 2: Upload 2 pages of Worksheet A (supports delete, replace, rotate, zoom, and reopen while GROUP_UPLOAD or teacher-unlocked)
     const finalized = myGroup.uploadStatus === 'FINALIZED';
     const p1Done = myGroup.pagesUploaded[0];
     const p2Done = myGroup.pagesUploaded[1];
+    const memberSummary = (myGroup.members || []).map(m => `${esc(m.displayFirst)} (${m.displayNo})`).join(' · ');
     bodyHtml = `
       <div class="card-box" style="max-width:860px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
@@ -687,12 +726,48 @@ function renderGroupView() {
           <span class="pill ${finalized ? 'done' : 'open'}">${finalized ? 'ยืนยันส่งแล้ว' : (p1Done && p2Done ? 'ครบ 2 หน้า · รอยืนยัน' : 'กำลังแนบภาพ')}</span>
         </div>
 
+        <div class="group-member-strip">
+          <div><strong>สมาชิกกลุ่ม (${(myGroup.members || []).length} คน):</strong> ${memberSummary || '—'}</div>
+          ${phase === 'GROUP_UPLOAD' && !finalized && myGroup.isRepresentative ? `<button type="button" class="tiny" data-action="toggleEditGroupMembers">${icon('edit')} แก้ไขสมาชิกกลุ่ม</button>` : ''}
+        </div>
+
+        ${teacherUnlockedEdit ? `
+          <div class="inline-notice warning" style="margin-top:14px">
+            <strong>ครูปลดล็อกให้กลุ่ม ${esc(myGroup.groupId)} แก้ไขภาพใบงาน A ใหม่</strong> — สามารถลบภาพที่ไม่ชัดหรือส่งผิดหน้า แล้วอัปโหลดภาพใหม่ จากนั้นกดปุ่ม <strong>"ยืนยันส่งใบงาน A ทั้ง 2 หน้า"</strong> อีกครั้งเพื่อกลับเข้าสู่การประเมินเพื่อน
+          </div>
+        ` : ''}
+
         ${finalized ? `
-          <div class="receipt" style="margin:18px 0;max-width:none">
-            <strong>ยืนยันส่งใบงาน A เรียบร้อยแล้ว (หลักฐานต้นฉบับถูกล็อกแล้ว)</strong><br>
+          <div class="receipt" style="margin:18px 0 12px;max-width:none">
+            <strong>ยืนยันส่งใบงาน A เรียบร้อยแล้ว</strong><br>
             รหัสอ้างอิง: ${esc(myGroup.receipt)} · เวลา: ${mlFormatTime(myGroup.uploadedAt)}
           </div>
+          <div class="inline-notice" style="margin-bottom:14px">
+            ตรวจสอบภาพที่ส่งด้านล่างอีกครั้ง หากภาพไม่ชัดหรือส่งผิดหน้า สามารถกดปุ่ม <strong>แก้ไข / ลบภาพแล้วโพสใหม่</strong> ได้จนกว่าครูจะเปิดช่วงประเมินกลุ่มเพื่อน
+          </div>
+          <div class="upload-grid">
+            ${[1, 2].map(page => {
+              const meta = myGroup.pageMeta?.[page - 1];
+              const prevUrl = groupUi.stagedPreviews[page - 1];
+              return `<div class="upload-slot uploaded">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                  <strong>ใบงาน A · หน้า ${page}</strong>
+                  <span class="pill done">ส่งแล้ว</span>
+                </div>
+                <div class="upload-preview-wrap">
+                  ${prevUrl
+                    ? `<img src="${prevUrl}" alt="ภาพใบงานที่ส่งหน้า ${page}" data-zoom-preview="${page}" title="แตะเพื่อขยายดูความชัด">`
+                    : `<div style="text-align:center;padding:12px"><span class="muted" style="font-size:12px;display:block;margin-bottom:8px">บันทึกภาพลงเซิร์ฟเวอร์แล้ว</span><button type="button" class="button" data-load-own-page="${page}">${icon('eye')} โหลดดูภาพ</button></div>`}
+                </div>
+                <div class="upload-meta-row">
+                  ${meta ? `<small class="muted">ขนาดไฟล์ ${Math.round((meta.sizeBytes || 0) / 1024)} KB</small>` : '<span></span>'}
+                  ${prevUrl ? `<button type="button" class="tiny" data-zoom-preview="${page}">ขยายดูความชัด</button>` : ''}
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
           <div class="btn-row">
+            <button class="button" data-action="reopenGroupUpload" ${submitting ? 'disabled' : ''}>${icon('edit')} แก้ไข / ลบภาพแล้วโพสใหม่</button>
             <button class="button primary" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
           </div>
         ` : `
@@ -702,30 +777,42 @@ function renderGroupView() {
               const meta = myGroup.pageMeta?.[page - 1];
               const prevUrl = groupUi.stagedPreviews[page - 1];
               const isUp = groupUi.uploadingPage === page;
+              const isDel = groupUi.deletingPage === page;
+              const isBusy = isUp || isDel || groupUi.uploadingPage > 0 || groupUi.deletingPage > 0;
               return `<div class="upload-slot ${done ? 'uploaded' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:center">
                   <strong>ใบงาน A · หน้า ${page}</strong>
                   <span class="pill ${done ? 'done' : 'locked'}">${done ? 'อัปโหลดแล้ว' : 'ยังไม่อัปโหลด'}</span>
                 </div>
                 <div class="upload-preview-wrap">
-                  ${prevUrl ? `<img src="${prevUrl}" alt="ตัวอย่างใบงานหน้า ${page}">` : done ? `<div style="text-align:center;padding:12px"><span class="muted" style="font-size:12px;display:block;margin-bottom:8px">บันทึกภาพลงเซิร์ฟเวอร์แล้ว</span><button type="button" class="button" data-load-own-page="${page}">${icon('eye')} โหลดดูภาพ</button></div>` : `<span class="muted" style="font-size:12px">ยังไม่ได้เลือกภาพ</span>`}
+                  ${prevUrl
+                    ? `<img src="${prevUrl}" alt="ตัวอย่างใบงานหน้า ${page}" data-zoom-preview="${page}" title="แตะเพื่อขยายดูความชัด">`
+                    : done
+                      ? `<div style="text-align:center;padding:12px"><span class="muted" style="font-size:12px;display:block;margin-bottom:8px">บันทึกภาพลงเซิร์ฟเวอร์แล้ว</span><button type="button" class="button" data-load-own-page="${page}">${icon('eye')} โหลดดูภาพ</button></div>`
+                      : `<span class="muted" style="font-size:12px">ยังไม่ได้เลือกภาพ</span>`}
                 </div>
-                ${meta ? `<small class="muted">ไฟล์ยืนยันแล้ว (${Math.round((meta.sizeBytes || 0) / 1024)} KB)</small>` : ''}
+                <div class="upload-meta-row">
+                  ${meta ? `<small class="muted">ไฟล์ยืนยันแล้ว (${Math.round((meta.sizeBytes || 0) / 1024)} KB)</small>` : '<span></span>'}
+                  ${prevUrl ? `<button type="button" class="tiny" data-zoom-preview="${page}">ขยายดูความชัด</button>` : ''}
+                </div>
                 ${(done || prevUrl) ? `
                   <div class="rotate-bar">
-                    <button type="button" class="button" data-rotate-page="${page}" data-rotate-dir="-1" ${isUp ? 'disabled' : ''}>${icon('rotate-left')} หมุนซ้าย 90°</button>
-                    <button type="button" class="button" data-rotate-page="${page}" data-rotate-dir="1" ${isUp ? 'disabled' : ''}>${icon('rotate-right')} หมุนขวา 90°</button>
+                    <button type="button" class="button" data-rotate-page="${page}" data-rotate-dir="-1" ${isBusy ? 'disabled' : ''}>${icon('rotate-left')} หมุนซ้าย 90°</button>
+                    <button type="button" class="button" data-rotate-page="${page}" data-rotate-dir="1" ${isBusy ? 'disabled' : ''}>${icon('rotate-right')} หมุนขวา 90°</button>
                   </div>
                 ` : ''}
-                <label class="button ${done ? '' : 'primary'}" style="cursor:pointer">
-                  ${icon('camera')} ${isUp ? 'กำลังบีบอัดและอัปโหลด...' : (done ? `ถ่ายใหม่ / เปลี่ยนภาพหน้า ${page}` : `ถ่ายภาพ / เลือกไฟล์หน้า ${page}`)}
-                  <input type="file" accept="image/*" capture="environment" data-upload-page="${page}" style="display:none" ${isUp ? 'disabled' : ''}>
-                </label>
+                <div class="upload-actions-row">
+                  <label class="button ${done ? '' : 'primary'}" style="cursor:pointer">
+                    ${icon('camera')} ${isUp ? 'กำลังอัปโหลด...' : (done ? 'เปลี่ยนภาพ' : `ถ่ายภาพ / เลือกรูปหน้า ${page}`)}
+                    <input type="file" accept="image/*" data-upload-page="${page}" style="display:none" ${isBusy ? 'disabled' : ''}>
+                  </label>
+                  ${done ? `<button type="button" class="button danger" data-delete-page="${page}" ${isBusy ? 'disabled' : ''}>${icon('trash')} ${isDel ? 'กำลังลบ...' : 'ลบภาพ'}</button>` : ''}
+                </div>
               </div>`;
             }).join('')}
           </div>
           <div class="btn-row" style="margin-top:20px">
-            <button class="button primary" data-action="finalizeGroupUpload" ${!(p1Done && p2Done) || submitting || groupUi.uploadingPage > 0 ? 'disabled' : ''}>${icon('send')} ยืนยันส่งใบงาน A ทั้ง 2 หน้า</button>
+            <button class="button primary" data-action="finalizeGroupUpload" ${!(p1Done && p2Done) || submitting || groupUi.uploadingPage > 0 || groupUi.deletingPage > 0 ? 'disabled' : ''}>${icon('send')} ยืนยันส่งใบงาน A ทั้ง 2 หน้า</button>
           </div>
         `}
       </div>
@@ -749,15 +836,16 @@ function renderGroupView() {
           <div class="btn-row"><button class="button primary" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button></div>
         ` : `
           <div style="margin:16px 0">
+            ${peer.uploadStatus !== 'FINALIZED' && peer.source !== 'paper' ? `<div class="inline-notice warning" style="margin-bottom:12px">กลุ่ม ${esc(peer.targetGroupId)} กำลังแก้ไขหรืออัปโหลดภาพใบงาน A อยู่ สามารถกดปุ่มด้านล่างเพื่อโหลดภาพล่าสุดอีกครั้ง</div>` : ''}
             ${peer.hasPage1 || peer.hasPage2 ? `
               <div class="btn-row" style="margin-top:0;margin-bottom:12px">
-                <button class="button" data-action="loadPeerImages">${icon('eye')} โหลดภาพใบงานของกลุ่ม ${esc(peer.targetGroupId)}</button>
+                <button class="button" data-action="loadPeerImages">${icon('eye')} ${groupUi.peerImages[0] || groupUi.peerImages[1] ? `โหลดภาพล่าสุดของกลุ่ม ${esc(peer.targetGroupId)}` : `โหลดภาพใบงานของกลุ่ม ${esc(peer.targetGroupId)}`}</button>
               </div>
               <div class="upload-grid">
                 ${[0, 1].map(idx => `<div class="upload-slot">
                   <strong>ผลงานกลุ่ม ${esc(peer.targetGroupId)} · หน้า ${idx + 1}</strong>
                   <div class="upload-preview-wrap">
-                    ${groupUi.peerImages[idx] ? `<img src="${groupUi.peerImages[idx]}" alt="ผลงานกลุ่มเพื่อนหน้า ${idx + 1}">` : `<span class="muted" style="font-size:12px">กดปุ่มด้านบนเพื่อเปิดดูภาพ</span>`}
+                    ${groupUi.peerImages[idx] ? `<img src="${groupUi.peerImages[idx]}" alt="ผลงานกลุ่มเพื่อนหน้า ${idx + 1}" data-zoom-peer="${idx + 1}" title="แตะเพื่อขยายดูภาพ">` : `<span class="muted" style="font-size:12px">กดปุ่มด้านบนเพื่อเปิดดูภาพ</span>`}
                   </div>
                 </div>`).join('')}
               </div>
@@ -1210,6 +1298,7 @@ function renderTeacherGroupsTab() {
                   <td>
                     <span class="pill ${g.uploadStatus === 'FINALIZED' ? 'done' : g.uploadStatus === 'PAPER_FALLBACK' ? 'test' : 'locked'}">${esc(uploadStatusLabels[g.uploadStatus] || g.uploadStatus)}</span>
                     <div class="muted" style="font-size:11px;margin-top:4px">หน้า 1: ${g.pagesUploaded[0] ? '✓' : '—'} · หน้า 2: ${g.pagesUploaded[1] ? '✓' : '—'}</div>
+                    ${g.teacherEditUnlocked ? `<div style="font-size:11px;color:var(--green);font-weight:700;margin-top:3px">ปลดล็อกแก้ไขภาพแล้ว</div>` : ''}
                     ${g.revisionCount ? `<div style="font-size:11px;color:var(--green)">ภาพหลังแก้ (ครู): ${g.revisionCount}</div>` : ''}
                   </td>
                   <td>
@@ -1219,8 +1308,9 @@ function renderTeacherGroupsTab() {
                   </td>
                   <td>
                     <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-start">
-                      ${(g.pagesUploaded[0] || g.pagesUploaded[1]) ? `<button class="tiny" data-view-group-img="${esc(g.groupId)}">ดูภาพใบงาน</button>` : ''}
+                      ${(g.pagesUploaded[0] || g.pagesUploaded[1] || (!s.isArchived && ['GROUP_UPLOAD', 'PEER_REVIEW'].includes(s.phase) && g.members.length)) ? `<button class="tiny" data-view-group-img="${esc(g.groupId)}">${!s.isArchived && ['GROUP_UPLOAD', 'PEER_REVIEW'].includes(s.phase) ? 'ดู / แก้ไขภาพใบงาน' : 'ดูภาพใบงาน'}</button>` : ''}
                       ${(g.pagesUploaded[0] || g.pagesUploaded[1]) ? `<button class="tiny" data-project-group="${esc(g.groupId)}">เลือกฉายบน Projector</button>` : ''}
+                      ${!s.isArchived && ['GROUP_UPLOAD', 'PEER_REVIEW'].includes(s.phase) && (g.uploadStatus === 'FINALIZED' || g.uploadStatus === 'PAPER_FALLBACK') ? `<button class="tiny" data-teacher-reopen-group="${esc(g.groupId)}">ปลดล็อกให้แก้ไขภาพ</button>` : ''}
                       ${!s.isArchived ? `
                         <button class="tiny" data-group-paper="${esc(g.groupId)}">บันทึกส่งกระดาษ</button>
                         <button class="tiny" data-paper-review="${esc(g.groupId)}">บันทึกการประเมินกระดาษ</button>
@@ -2085,6 +2175,55 @@ async function loadProjectorGroupImages(groupId) {
   render();
 }
 
+async function openTeacherGroupImageModal(gid) {
+  modal('ภาพใบงาน A · กลุ่ม ' + esc(gid), '<div class="loading"><span class="spinner"></span><p>กำลังโหลดภาพส่วนตัว...</p></div>');
+  const urls = [null, null];
+  for (const pg of [1, 2]) {
+    try {
+      const res = await rpc('v2_getGroupImage', { sessionId: selectedSessionId, groupId: gid, page: pg, asTeacher: true });
+      urls[pg - 1] = res.dataUrl;
+    } catch {}
+  }
+  const s = dashboard?.session;
+  const grp = dashboard?.groups?.find(g => g.groupId === gid);
+  const canTeacherManage = Boolean(s && !s.isArchived && ['GROUP_UPLOAD', 'PEER_REVIEW'].includes(s.phase) && grp);
+  const isLocked = Boolean(grp && (grp.uploadStatus === 'FINALIZED' || grp.uploadStatus === 'PAPER_FALLBACK'));
+  const bothReady = Boolean(urls[0] && urls[1]);
+
+  let noticeHtml = '';
+  if (canTeacherManage && isLocked) {
+    noticeHtml = `<div class="inline-notice" style="margin-bottom:12px">ภาพกลุ่มนี้ยืนยันส่งแล้ว หากภาพไม่ชัดหรือส่งผิดหน้า ครูสามารถกด <strong>ปลดล็อกให้แก้ไขภาพ</strong> เพื่อให้นักเรียนลบและโพสใหม่ (หรือครูเปลี่ยนภาพให้) ได้ทันที</div>`;
+  } else if (canTeacherManage && !isLocked) {
+    noticeHtml = `<div class="inline-notice warning" style="margin-bottom:12px">กลุ่ม <strong>${esc(gid)}</strong> อยู่ในโหมดแก้ไขภาพ — นักเรียนสามารถลบหรืออัปโหลดใหม่จากมือถือของตนเองได้ หรือครูสามารถลบ/เปลี่ยนภาพด้านล่างแทนได้</div>`;
+  }
+
+  const slotsHtml = `<div class="upload-grid">${urls.map((u, i) => {
+    const pg = i + 1;
+    return `<div class="upload-slot ${u ? 'uploaded' : ''}">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>หน้า ${pg}</strong>
+        <span class="pill ${u ? 'done' : 'locked'}">${u ? 'มีภาพ' : 'ไม่มีภาพ'}</span>
+      </div>
+      <div class="upload-preview-wrap">${u ? `<img src="${u}" alt="ใบงานหน้า ${pg}">` : '<span class="muted">ไม่มีภาพ</span>'}</div>
+      ${canTeacherManage && !isLocked ? `
+        <div class="upload-actions-row">
+          <label class="button" style="cursor:pointer">${icon('camera')} เปลี่ยนภาพหน้า ${pg} (ครู)<input type="file" accept="image/*" data-teacher-upload-group="${esc(gid)}" data-teacher-upload-page="${pg}" style="display:none"></label>
+          ${u ? `<button type="button" class="button danger" data-teacher-delete-group="${esc(gid)}" data-teacher-delete-page="${pg}">${icon('trash')} ลบภาพหน้า ${pg}</button>` : ''}
+        </div>
+      ` : ''}
+    </div>`;
+  }).join('')}</div>`;
+
+  let footerButtons = btn('ปิด', 'dismiss');
+  if (canTeacherManage && isLocked) {
+    footerButtons = `<button class="button primary" data-teacher-reopen-modal="${esc(gid)}">${icon('unlock')} ปลดล็อกให้แก้ไขภาพ</button>${footerButtons}`;
+  } else if (canTeacherManage && !isLocked && bothReady) {
+    footerButtons = `<button class="button primary" data-teacher-finalize-modal="${esc(gid)}">${icon('check')} ยืนยันส่ง (ล็อกภาพ)</button>${footerButtons}`;
+  }
+
+  modal('ภาพใบงาน A · กลุ่ม ' + esc(gid), noticeHtml + slotsHtml, footerButtons);
+}
+
 async function refresh(force = false) {
   if (polling) { if (force) refreshQueued = true; return; }
   polling = true;
@@ -2131,6 +2270,7 @@ async function refresh(force = false) {
             studentId: studentClaim.studentId,
             claimToken: studentClaim.claimToken
           });
+          syncGroupPreviewCache(studentSnap?.group?.myGroup);
         } catch (err) {
           if (['CLAIM_INVALID', 'CLAIM_EXPIRED', 'SESSION_CHANGED'].includes(err.code)) {
             mlStoreDel(mlClaimKey(studentClaim.sessionId));
@@ -2147,7 +2287,10 @@ async function refresh(force = false) {
       const stamp = JSON.stringify([
         view, selectedRoom, roomsData?.activeSession?.sessionId, roomsData?.activeSession?.phase,
         studentSnap?.session?.phase, studentSnap?.preReceipt?.receipt, studentSnap?.postReceipt?.receipt,
-        studentSnap?.preQuiz?.predictUnlocked, studentSnap?.group?.myGroup?.uploadStatus, studentSnap?.group?.receivedFeedback?.length
+        studentSnap?.preQuiz?.predictUnlocked, studentSnap?.group?.myGroup?.uploadStatus,
+        studentSnap?.group?.myGroup?.pagesUploaded, studentSnap?.group?.myGroup?.pageMeta?.map(m => m?.fileId || ''),
+        studentSnap?.group?.myGroup?.canEditUpload, studentSnap?.group?.assignedPeer?.uploadStatus,
+        studentSnap?.group?.assignedPeer?.updatedAt, studentSnap?.group?.receivedFeedback?.length
       ]);
       if (force || stamp !== lastRenderedStamp) {
         lastRenderedStamp = stamp;
@@ -2280,6 +2423,36 @@ document.addEventListener('click', async e => {
     return;
   }
 
+  // Full-size image zoom modal (inspect photo clarity before/after upload)
+  const zoomOwnBtn = e.target.closest('[data-zoom-preview]');
+  if (zoomOwnBtn) {
+    const pg = Number(zoomOwnBtn.dataset.zoomPreview);
+    const src = groupUi.stagedPreviews[pg - 1];
+    if (src) {
+      modal(`ตรวจสอบความชัด · ใบงาน A หน้า ${pg}`, `<img class="zoom-modal-img" src="${src}" alt="ภาพใบงานหน้า ${pg}">`, btn('ปิด', 'dismiss'));
+    }
+    return;
+  }
+  const zoomPeerBtn = e.target.closest('[data-zoom-peer]');
+  if (zoomPeerBtn) {
+    const pg = Number(zoomPeerBtn.dataset.zoomPeer);
+    const src = groupUi.peerImages[pg - 1];
+    if (src) {
+      modal(`ผลงานกลุ่มเพื่อน · หน้า ${pg}`, `<img class="zoom-modal-img" src="${src}" alt="ผลงานกลุ่มเพื่อนหน้า ${pg}">`, btn('ปิด', 'dismiss'));
+    }
+    return;
+  }
+  const zoomSrcEl = e.target.closest('[data-zoom-src]');
+  if (zoomSrcEl) {
+    const key = String(zoomSrcEl.dataset.zoomSrc || '');
+    if (key.startsWith('demo:') && typeof demoState !== 'undefined') {
+      const pg = Number(key.split(':')[1]);
+      const src = demoState?.group?.pages?.[pg - 1];
+      if (src) modal(`ตรวจสอบความชัด (DEMO) · หน้า ${pg}`, `<img class="zoom-modal-img" src="${src}" alt="ใบงานจำลองหน้า ${pg}">`, btn('ปิด', 'dismiss'));
+    }
+    return;
+  }
+
   const loadOwnPageBtn = e.target.closest('[data-load-own-page]');
   if (loadOwnPageBtn && studentClaim && studentSnap?.group?.myGroup) {
     const page = Number(loadOwnPageBtn.dataset.loadOwnPage);
@@ -2293,6 +2466,7 @@ document.addEventListener('click', async e => {
         page
       });
       groupUi.stagedPreviews[page - 1] = fetched.dataUrl;
+      groupUi.stagedFileIds[page - 1] = studentSnap.group.myGroup.pageMeta?.[page - 1]?.fileId || null;
       render();
     } catch (err) {
       notify(err.message, true);
@@ -2301,15 +2475,54 @@ document.addEventListener('click', async e => {
     return;
   }
 
+  // Delete one staged Worksheet A page (student) so they can retake/re-upload a clearer or correct photo
+  const delPageBtn = e.target.closest('[data-delete-page]');
+  if (delPageBtn && !delPageBtn.disabled && studentClaim && studentSnap?.group?.myGroup) {
+    const page = Number(delPageBtn.dataset.deletePage);
+    const gid = studentSnap.group.myGroup.groupId;
+    modal(`ลบภาพใบงาน A หน้า ${page} (กลุ่ม ${esc(gid)})`, `
+      <p>ต้องการลบภาพใบงาน A <strong>หน้า ${page}</strong> เพื่อถ่ายหรือเลือกภาพใหม่ที่ชัดเจนกว่าใช่ไหม?</p>
+      <p class="muted" style="margin-top:8px;font-size:13px">ระบบจะลบไฟล์ภาพเดิมของหน้านี้ออก จากนั้นสามารถอัปโหลดภาพใหม่ได้ทันที</p>
+    `, `${btn('ยกเลิก', 'dismiss')}<button class="button danger" id="confirmDeletePageBtn">${icon('trash')} ยืนยันลบภาพหน้า ${page}</button>`);
+    $('#confirmDeletePageBtn').onclick = async () => {
+      const b = $('#confirmDeletePageBtn');
+      b.disabled = true;
+      groupUi.deletingPage = page;
+      dismiss();
+      render();
+      try {
+        await rpc('v2_deleteGroupPage', {
+          sessionId: studentClaim.sessionId,
+          studentId: studentClaim.studentId,
+          claimToken: studentClaim.claimToken,
+          groupId: gid,
+          page
+        });
+        groupUi.stagedPreviews[page - 1] = null;
+        groupUi.stagedFileIds[page - 1] = null;
+        notify(`ลบภาพใบงาน A หน้า ${page} เรียบร้อยแล้ว สามารถอัปโหลดภาพใหม่ได้ทันที`);
+        groupUi.deletingPage = 0;
+        await refresh(true);
+      } catch (err) {
+        notify(ML_ERRORS[err.message] || err.message, true);
+      } finally {
+        groupUi.deletingPage = 0;
+        render();
+      }
+    };
+    return;
+  }
+
   // Group Worksheet A pre-finalize 90-degree image rotation (portrait <-> landscape fix!)
   const rotBtn = e.target.closest('[data-rotate-page]');
   if (rotBtn && !rotBtn.disabled) {
     const page = Number(rotBtn.dataset.rotatePage);
     const dir = Number(rotBtn.dataset.rotateDir);
+    const prevPreview = groupUi.stagedPreviews[page - 1];
     groupUi.uploadingPage = page;
     render();
     try {
-      let srcUrl = groupUi.stagedPreviews[page - 1];
+      let srcUrl = prevPreview;
       if (!srcUrl && studentSnap?.group?.myGroup) {
         const fetched = await rpc('v2_getGroupImage', {
           sessionId: studentClaim.sessionId,
@@ -2322,8 +2535,7 @@ document.addEventListener('click', async e => {
       }
       if (!srcUrl) throw makeErr('IMAGE_NOT_FOUND');
       const rotated = await rotateDataUrl90(srcUrl, dir);
-      groupUi.stagedPreviews[page - 1] = rotated.dataUrl;
-      await rpc('v2_uploadGroupPage', {
+      const upRes = await rpc('v2_uploadGroupPage', {
         sessionId: studentClaim.sessionId,
         studentId: studentClaim.studentId,
         claimToken: studentClaim.claimToken,
@@ -2332,10 +2544,13 @@ document.addEventListener('click', async e => {
         base64Data: rotated.base64Data,
         uploadKey: `rot-${studentClaim.sessionId.slice(0, 8)}-${page}-${uuid().slice(0, 8)}`
       }, 'apiUpload');
+      groupUi.stagedPreviews[page - 1] = rotated.dataUrl;
+      groupUi.stagedFileIds[page - 1] = upRes?.fileId || null;
       notify(`หมุนภาพใบงานหน้า ${page} และอัปเดตเรียบร้อยแล้ว`);
       groupUi.uploadingPage = 0;
       await refresh(true);
     } catch (err) {
+      groupUi.stagedPreviews[page - 1] = prevPreview;
       notify(ML_ERRORS[err.message] || err.message, true);
     } finally {
       groupUi.uploadingPage = 0;
@@ -2486,16 +2701,82 @@ document.addEventListener('click', async e => {
 
   const viewGrpImg = e.target.closest('[data-view-group-img]');
   if (viewGrpImg) {
-    const gid = viewGrpImg.dataset.viewGroupImg;
-    modal('ภาพใบงาน A · กลุ่ม ' + esc(gid), '<div class="loading"><span class="spinner"></span><p>กำลังโหลดภาพส่วนตัว...</p></div>');
-    const urls = [null, null];
-    for (const pg of [1, 2]) {
+    await openTeacherGroupImageModal(viewGrpImg.dataset.viewGroupImg);
+    return;
+  }
+
+  const teacherReopenBtn = e.target.closest('[data-teacher-reopen-group]');
+  if (teacherReopenBtn) {
+    const gid = teacherReopenBtn.dataset.teacherReopenGroup;
+    const grp = dashboard?.groups?.find(g => g.groupId === gid);
+    const phaseNow = dashboard?.session?.phase || '';
+    const revCount = grp?.receivedReviewsCount || 0;
+    modal(`ปลดล็อกให้กลุ่ม ${esc(gid)} แก้ไขภาพใบงาน A`, `
+      <p>ต้องการปลดล็อกให้กลุ่ม <strong>${esc(gid)}</strong> สามารถลบหรืออัปโหลดภาพใบงาน A ใหม่ใช่ไหม?</p>
+      ${phaseNow === 'PEER_REVIEW' ? `<div class="inline-notice warning" style="margin-top:10px">กำลังอยู่ในช่วงประเมินเพื่อน — ระบบจะปลดล็อกเฉพาะกลุ่ม <strong>${esc(gid)}</strong> เท่านั้นโดยไม่กระทบกลุ่มอื่น${revCount > 0 ? ` (หมายเหตุ: กลุ่มนี้มีรีวิวจากเพื่อนแล้ว ${revCount} รายการ)` : ''}</div>` : ''}
+    `, `${btn('ยกเลิก', 'dismiss')}<button class="button primary" id="confirmTeacherReopenBtn">${icon('unlock')} ยืนยันปลดล็อกให้แก้ไข</button>`);
+    $('#confirmTeacherReopenBtn').onclick = async () => {
+      const b = $('#confirmTeacherReopenBtn');
+      b.disabled = true;
       try {
-        const res = await rpc('v2_getGroupImage', { sessionId: selectedSessionId, groupId: gid, page: pg, asTeacher: true });
-        urls[pg - 1] = res.dataUrl;
-      } catch {}
+        await rpc('v2_teacherReopenGroupUpload', { sessionId: selectedSessionId, groupId: gid });
+        dismiss();
+        notify(`ปลดล็อกให้กลุ่ม ${gid} แก้ไขภาพใบงาน A เรียบร้อยแล้ว`);
+        await refresh(true);
+      } catch (err) {
+        notify(err.message, true);
+        b.disabled = false;
+      }
+    };
+    return;
+  }
+
+  const teacherReopenModalBtn = e.target.closest('[data-teacher-reopen-modal]');
+  if (teacherReopenModalBtn) {
+    const gid = teacherReopenModalBtn.dataset.teacherReopenModal;
+    teacherReopenModalBtn.disabled = true;
+    try {
+      await rpc('v2_teacherReopenGroupUpload', { sessionId: selectedSessionId, groupId: gid });
+      notify(`ปลดล็อกให้กลุ่ม ${gid} แก้ไขภาพใบงาน A แล้ว`);
+      await refresh(true);
+      await openTeacherGroupImageModal(gid);
+    } catch (err) {
+      notify(err.message, true);
+      teacherReopenModalBtn.disabled = false;
     }
-    modal('ภาพใบงาน A · กลุ่ม ' + esc(gid), `<div class="upload-grid">${urls.map((u, i) => `<div class="upload-slot"><strong>หน้า ${i + 1}</strong><div class="upload-preview-wrap">${u ? `<img src="${u}" alt="ใบงานหน้า ${i + 1}">` : '<span class="muted">ไม่มีภาพ</span>'}</div></div>`).join('')}</div>`, btn('ปิด', 'dismiss'));
+    return;
+  }
+
+  const teacherDelModalBtn = e.target.closest('[data-teacher-delete-group]');
+  if (teacherDelModalBtn) {
+    const gid = teacherDelModalBtn.dataset.teacherDeleteGroup;
+    const pg = Number(teacherDelModalBtn.dataset.teacherDeletePage);
+    teacherDelModalBtn.disabled = true;
+    try {
+      await rpc('v2_teacherDeleteGroupPage', { sessionId: selectedSessionId, groupId: gid, page: pg });
+      notify(`ลบภาพใบงาน A หน้า ${pg} ของกลุ่ม ${gid} เรียบร้อยแล้ว`);
+      await refresh(true);
+      await openTeacherGroupImageModal(gid);
+    } catch (err) {
+      notify(err.message, true);
+      teacherDelModalBtn.disabled = false;
+    }
+    return;
+  }
+
+  const teacherFinModalBtn = e.target.closest('[data-teacher-finalize-modal]');
+  if (teacherFinModalBtn) {
+    const gid = teacherFinModalBtn.dataset.teacherFinalizeModal;
+    teacherFinModalBtn.disabled = true;
+    try {
+      const res = await rpc('v2_teacherFinalizeGroup', { sessionId: selectedSessionId, groupId: gid });
+      notify(`ยืนยันส่งและล็อกภาพกลุ่ม ${gid} เรียบร้อยแล้ว (${res.receipt})`);
+      await refresh(true);
+      await openTeacherGroupImageModal(gid);
+    } catch (err) {
+      notify(err.message, true);
+      teacherFinModalBtn.disabled = false;
+    }
     return;
   }
 
@@ -2620,6 +2901,17 @@ document.addEventListener('click', async e => {
       render();
     }
     else if (action === 'refresh') { await refresh(true); }
+    else if (action === 'toggleEditGroupMembers') {
+      const myGrp = studentSnap?.group?.myGroup;
+      if (myGrp && myGrp.isRepresentative && myGrp.uploadStatus !== 'FINALIZED') {
+        groupUi.editingMembers = !groupUi.editingMembers;
+        if (groupUi.editingMembers) {
+          groupUi.selectedGroupId = myGrp.groupId;
+          groupUi.members = (myGrp.members || []).map(m => ({ ...m }));
+        }
+        render();
+      }
+    }
     else if (action === 'saveGroupRegister') {
       await rpc('v2_registerGroup', {
         sessionId: studentClaim.sessionId,
@@ -2628,8 +2920,41 @@ document.addEventListener('click', async e => {
         groupId: groupUi.selectedGroupId,
         memberIds: groupUi.members.map(m => m.studentId)
       });
-      notify(`ลงทะเบียนกลุ่ม ${groupUi.selectedGroupId} เรียบร้อยแล้ว`);
+      const wasEditing = groupUi.editingMembers;
+      groupUi.editingMembers = false;
+      notify(wasEditing ? `อัปเดตรายชื่อสมาชิกกลุ่ม ${groupUi.selectedGroupId} เรียบร้อยแล้ว` : `ลงทะเบียนกลุ่ม ${groupUi.selectedGroupId} เรียบร้อยแล้ว`);
       await refresh(true);
+    }
+    else if (action === 'reopenGroupUpload') {
+      const myGrp = studentSnap?.group?.myGroup;
+      if (!myGrp) return;
+      modal(`แก้ไข / ลบภาพใบงาน A (กลุ่ม ${esc(myGrp.groupId)})`, `
+        <p>ระบบจะปลดล็อกการส่งชั่วคราวเพื่อให้ลบ หมุน หรือเปลี่ยนภาพใหม่ได้</p>
+        <p class="muted" style="margin-top:8px;font-size:13px">หลังจากแก้ไขภาพเรียบร้อยแล้ว อย่าลืมกดปุ่ม <strong>"ยืนยันส่งใบงาน A ทั้ง 2 หน้า"</strong> อีกครั้ง</p>
+      `, `${btn('ยกเลิก', 'dismiss')}<button class="button primary" id="confirmReopenGroupBtn">${icon('edit')} เปิดโหมดแก้ไขภาพ</button>`);
+      $('#confirmReopenGroupBtn').onclick = async () => {
+        const b = $('#confirmReopenGroupBtn');
+        b.disabled = true;
+        submitting = true;
+        dismiss();
+        render();
+        try {
+          await rpc('v2_reopenGroupUpload', {
+            sessionId: studentClaim.sessionId,
+            studentId: studentClaim.studentId,
+            claimToken: studentClaim.claimToken,
+            groupId: myGrp.groupId
+          });
+          notify('เปิดโหมดแก้ไขภาพใบงาน A แล้ว สามารถลบหรืออัปโหลดภาพใหม่ได้ทันที');
+          submitting = false;
+          await refresh(true);
+        } catch (err) {
+          notify(ML_ERRORS[err.message] || err.message, true);
+        } finally {
+          submitting = false;
+          render();
+        }
+      };
     }
     else if (action === 'finalizeGroupUpload') {
       submitting = true; render();
@@ -2807,6 +3132,36 @@ document.addEventListener('change', async e => {
       await refresh(true);
     } catch (err) {
       notify(ML_ERRORS[err.message] || err.message, true);
+    } finally {
+      revInput.value = '';
+    }
+    return;
+  }
+
+  const teacherUpInput = e.target.closest('input[data-teacher-upload-group]');
+  if (teacherUpInput && teacherUpInput.files?.[0]) {
+    const gid = teacherUpInput.dataset.teacherUploadGroup;
+    const page = Number(teacherUpInput.dataset.teacherUploadPage);
+    try {
+      notify(`กำลังบีบอัดและอัปโหลดภาพหน้า ${page} ให้กลุ่ม ${gid}...`);
+      const compressed = await compressWorksheetImage(teacherUpInput.files[0]);
+      await rpc('v2_uploadGroupPage', {
+        sessionId: selectedSessionId,
+        groupId: gid,
+        page,
+        kind: 'pre',
+        asTeacher: true,
+        mimeType: compressed.mimeType,
+        base64Data: compressed.base64Data,
+        uploadKey: `tchr-pre-${gid}-p${page}-${uuid().slice(0, 8)}`
+      }, 'apiUpload');
+      notify(`อัปโหลดภาพใบงาน A หน้า ${page} ให้กลุ่ม ${gid} เรียบร้อยแล้ว`);
+      await refresh(true);
+      await openTeacherGroupImageModal(gid);
+    } catch (err) {
+      notify(ML_ERRORS[err.message] || err.message, true);
+    } finally {
+      teacherUpInput.value = '';
     }
     return;
   }
@@ -2815,12 +3170,12 @@ document.addEventListener('change', async e => {
   if (!pageInput || !pageInput.files?.[0]) return;
   const page = Number(pageInput.dataset.uploadPage);
   const file = pageInput.files[0];
+  const prevPreview = groupUi.stagedPreviews[page - 1];
   groupUi.uploadingPage = page;
   render();
   try {
     const compressed = await compressWorksheetImage(file);
-    groupUi.stagedPreviews[page - 1] = compressed.dataUrl;
-    await rpc('v2_uploadGroupPage', {
+    const upRes = await rpc('v2_uploadGroupPage', {
       sessionId: studentClaim.sessionId,
       studentId: studentClaim.studentId,
       claimToken: studentClaim.claimToken,
@@ -2829,12 +3184,16 @@ document.addEventListener('change', async e => {
       base64Data: compressed.base64Data,
       uploadKey: `upl-${studentClaim.sessionId.slice(0, 8)}-${page}-${uuid().slice(0, 8)}`
     }, 'apiUpload');
+    groupUi.stagedPreviews[page - 1] = compressed.dataUrl;
+    groupUi.stagedFileIds[page - 1] = upRes?.fileId || null;
     notify(`อัปโหลดใบงาน A หน้า ${page} สำเร็จ (${Math.round(compressed.sizeBytes / 1024)} KB)`);
     groupUi.uploadingPage = 0;
     await refresh(true);
   } catch (err) {
+    groupUi.stagedPreviews[page - 1] = prevPreview;
     notify(ML_ERRORS[err.message] || err.message, true);
   } finally {
+    pageInput.value = '';
     groupUi.uploadingPage = 0;
     render();
   }

@@ -263,19 +263,64 @@ def main():
             assert rot_dims and rot_dims[1] > rot_dims[0], f'Expected rotated portrait image, got {rot_dims}'
             s_page.locator('input[data-upload-page="2"]').set_input_files(str(img2))
             s_page.wait_for_timeout(450)
+            # Test deleting Page 2 BEFORE finalize (e.g. blurry/wrong photo), verify finalize disables, then re-upload!
+            s_page.locator('[data-delete-page="2"]').wait_for()
+            s_page.locator('[data-delete-page="2"]').click()
+            s_page.locator('#confirmDeletePageBtn').wait_for()
+            s_page.locator('#confirmDeletePageBtn').click()
+            s_page.wait_for_timeout(400)
+            assert s_page.locator('[data-action="finalizeGroupUpload"]').is_disabled(), 'Finalize must disable after deleting page 2'
+            s_page.locator('input[data-upload-page="2"]').set_input_files(str(img2))
+            s_page.wait_for_timeout(450)
             check_no_overflow(s_page, 'student-group-upload-390')
             s_page.screenshot(path=str(ARTIFACTS / 'v2-student-group-upload-390.png'), full_page=True)
             s_page.locator('[data-action="finalizeGroupUpload"]').click()
             s_page.locator('.receipt').wait_for()
+            first_receipt = s_page.locator('.receipt').inner_text()
+            assert 'GRP-' in first_receipt
+            # Test self-reopen AFTER finalize while still in GROUP_UPLOAD + cold reload persistence!
+            s_page.locator('[data-action="reopenGroupUpload"]').wait_for()
+            s_page.screenshot(path=str(ARTIFACTS / 'v2-student-group-finalized-390.png'), full_page=True)
+            s_page.locator('[data-action="reopenGroupUpload"]').click()
+            s_page.locator('#confirmReopenGroupBtn').wait_for()
+            s_page.locator('#confirmReopenGroupBtn').click()
+            s_page.locator('[data-delete-page="1"]').wait_for()
+            # Cold browser reload (F5) must preserve unlocked edit state from backend!
+            s_page.reload()
+            s_page.wait_for_timeout(350)
+            s_page.locator('[data-select-room="ม.4/1"]').click()
+            s_page.locator('[data-open-menu="group"]').wait_for()
+            s_page.locator('[data-open-menu="group"]').click()
+            s_page.locator('[data-delete-page="1"]').wait_for()
+            # Delete page 1 after reload, re-upload clean photo, and re-finalize
+            s_page.locator('[data-delete-page="1"]').click()
+            s_page.locator('#confirmDeletePageBtn').wait_for()
+            s_page.locator('#confirmDeletePageBtn').click()
+            s_page.wait_for_timeout(350)
+            s_page.locator('input[data-upload-page="1"]').set_input_files(str(img1))
+            s_page.wait_for_timeout(450)
+            s_page.locator('[data-action="finalizeGroupUpload"]').click()
+            s_page.locator('.receipt').wait_for()
             assert 'GRP-' in s_page.locator('.receipt').inner_text()
 
-            # 7. Peer Review (G01 -> G02) + Feedback + Projector Group Mask
+            # 7. Peer Review (G01 -> G02) + Teacher single-group unlock during PEER_REVIEW + Feedback + Projector Group Mask
             t_page.locator('[data-next-phase="PEER_REVIEW"]').click()
             t_page.locator('#confirmPhaseBtn').click()
             t_page.locator('[data-next-phase="GROUP_DISCUSS"]').wait_for()
 
+            # Teacher unlocks G01 during PEER_REVIEW to fix a photo, G01 sees unlock banner & re-finalizes into PEER_REVIEW!
+            t_page.locator('.subtab[data-teacher-tab="groups"]').click()
+            t_page.locator('[data-teacher-reopen-group="G01"]').wait_for()
+            t_page.locator('[data-teacher-reopen-group="G01"]').click()
+            t_page.locator('#confirmTeacherReopenBtn').wait_for()
+            t_page.locator('#confirmTeacherReopenBtn').click()
+            t_page.wait_for_timeout(350)
+
             s_page.locator('[data-action="goRoom"]').first.click()
             s_page.locator('[data-open-menu="group"]').click()
+            s_page.locator('[data-delete-page="1"]').wait_for()
+            assert 'ครูปลดล็อกให้กลุ่ม G01 แก้ไขภาพใบงาน A ใหม่' in s_page.locator('body').inner_text()
+            s_page.locator('[data-action="finalizeGroupUpload"]').click()
             s_page.locator('[data-action="loadPeerImages"]').wait_for()
             s_page.locator('[data-action="loadPeerImages"]').click()
             s_page.wait_for_timeout(350)

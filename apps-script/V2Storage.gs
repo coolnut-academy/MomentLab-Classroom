@@ -613,6 +613,7 @@ function mlPublicSessionView_(s, isTeacher) {
     out.joinPin = s.join_pin || '';
     out.predictSpec = s.predict_spec;
     out.rosterSnapshotVersion = s.roster_snapshot_version;
+    out.editUnlockedGroups = Array.isArray(cfg.editUnlockedGroups) ? cfg.editUnlockedGroups : [];
   } else if (s.predict_spec) {
     out.predictSpecPublic = mlPublicPredictSpec_(s.predict_spec);
   }
@@ -1240,6 +1241,11 @@ function mlSetPhase_(book, data) {
   }
 
   s.phase = target;
+  if (['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(target) >= 0) {
+    if (s.config && Array.isArray(s.config.editUnlockedGroups) && s.config.editUnlockedGroups.length) {
+      s.config.editUnlockedGroups = [];
+    }
+  }
   if (target === 'PRE_OPEN') {
     s.phase_deadline = now + s.pre_duration_ms;
   } else if (target === 'POST_OPEN') {

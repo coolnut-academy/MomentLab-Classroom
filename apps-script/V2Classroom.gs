@@ -322,6 +322,25 @@ function mlGroupToRow_(g) {
   };
 }
 
+function mlGroupUploadStatus_(preFiles) {
+  var p1 = Boolean(preFiles && preFiles[0]);
+  var p2 = Boolean(preFiles && preFiles[1]);
+  if (p1 && p2) return 'STAGED_BOTH';
+  if (p1 || p2) return 'PARTIAL';
+  return 'EMPTY';
+}
+
+function mlIsGroupEditUnlocked_(s, groupId) {
+  if (!s || !s.config || !Array.isArray(s.config.editUnlockedGroups)) return false;
+  return s.config.editUnlockedGroups.indexOf(String(groupId || '').toUpperCase()) >= 0;
+}
+
+function mlCanGroupEditUpload_(s, groupId, eff) {
+  if (eff === 'GROUP_UPLOAD') return true;
+  if (eff === 'PEER_REVIEW' && mlIsGroupEditUnlocked_(s, groupId)) return true;
+  return false;
+}
+
 function mlFindStudentGroup_(groups, studentId) {
   var sid = String(studentId);
   for (var i = 0; i < groups.length; i++) {
@@ -360,7 +379,9 @@ function mlStudentGroupContext_(book, s, studentId, eff) {
         uploadStatus: target.upload_status,
         hasPage1: Boolean(target.pre_revision_file_ids[0]),
         hasPage2: Boolean(target.pre_revision_file_ids[1]),
-        source: target.source
+        source: target.source,
+        uploadedAt: target.uploaded_at,
+        updatedAt: target.updated_at
       };
     }
     var submitted = revRows.filter(function (r) {
@@ -410,6 +431,8 @@ function mlStudentGroupContext_(book, s, studentId, eff) {
       uploadStatus: myGroup.upload_status,
       pagesUploaded: [Boolean(myGroup.pre_revision_file_ids[0]), Boolean(myGroup.pre_revision_file_ids[1])],
       pageMeta: myGroup.pre_revision_meta,
+      canEditUpload: mlCanGroupEditUpload_(s, myGroup.group_id, eff),
+      teacherEditUnlocked: mlIsGroupEditUnlocked_(s, myGroup.group_id),
       receipt: myGroup.receipt,
       uploadedAt: myGroup.uploaded_at,
       source: myGroup.source
@@ -658,17 +681,24 @@ function mlUploadGroupPage_(book, data, isTeacher) {
   var s, groupId, actorId, actorRole;
   if (isTeacher) {
     s = mlResolveTeacherSession_(book, data.sessionId);
+    var teacherEff = mlEffectivePhase_(s);
+    if (teacherEff === 'ARCHIVED') fail_('SESSION_ARCHIVED');
     groupId = mlCleanText_(data.groupId || '', 16).toUpperCase();
+    var groupsPreT = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
+    var targetPreT = groupsPreT.filter(function (g) { return g.group_id === groupId; })[0];
+    if (!targetPreT) fail_('INVALID_GROUP');
+    if (kind === 'pre' && targetPreT.upload_status === 'FINALIZED') fail_('GROUP_LOCKED');
     actorId = 'teacher';
     actorRole = 'teacher';
   } else {
     var auth = mlRequireStudentClaim_(book, data, false);
     s = auth.session;
-    if (mlEffectivePhase_(s) !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+    var stuEff = mlEffectivePhase_(s);
     var groupsPre = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
     var myGroupPre = mlFindStudentGroup_(groupsPre, String(auth.row.student_id));
     if (!myGroupPre) fail_('GROUP_NOT_REGISTERED');
     if (data.groupId && String(data.groupId).toUpperCase() !== myGroupPre.group_id) fail_('ACCESS_DENIED');
+    if (!mlCanGroupEditUpload_(s, myGroupPre.group_id, stuEff)) fail_('NOT_OPEN');
     if (myGroupPre.upload_status === 'FINALIZED') fail_('GROUP_LOCKED');
     groupId = myGroupPre.group_id;
     actorId = String(auth.row.student_id);
@@ -693,10 +723,13 @@ function mlUploadGroupPage_(book, data, isTeacher) {
   try {
     var freshSession = mlFindSession_(book, s.session_id);
     if (!freshSession) fail_('SESSION_CHANGED');
+    var freshEff = mlEffectivePhase_(freshSession);
     if (!isTeacher) {
       var active = mlGetActiveSession_(book);
       if (!active || active.session_id !== freshSession.session_id) fail_('SESSION_CHANGED');
-      if (mlEffectivePhase_(freshSession) !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+      if (!mlCanGroupEditUpload_(freshSession, groupId, freshEff)) fail_('NOT_OPEN');
+    } else if (freshEff === 'ARCHIVED') {
+      fail_('SESSION_ARCHIVED');
     }
     if (!freshSession.drive_folder_id && s.drive_folder_id) {
       freshSession.drive_folder_id = s.drive_folder_id;
@@ -782,6 +815,162 @@ function mlUploadGroupPage_(book, data, isTeacher) {
   }
 }
 
+/**
+ * Delete one staged Worksheet A page (page 1 or 2) before finalization; trashes old Drive file cleanly.
+ * Allowed for group members during GROUP_UPLOAD (or PEER_REVIEW if teacher unlocked this group),
+ * and for teachers during non-archived GROUP_UPLOAD / PEER_REVIEW when the group is not FINALIZED.
+ */
+function mlDeleteGroupPage_(book, data, isTeacher) {
+  var page = Number(data.page);
+  if (page !== 1 && page !== 2) fail_('INVALID_REQUEST');
+
+  var s, eff, target, grpTab, actorRole;
+  if (isTeacher) {
+    s = mlResolveTeacherSession_(book, data.sessionId);
+    eff = mlEffectivePhase_(s);
+    if (eff === 'ARCHIVED') fail_('SESSION_ARCHIVED');
+    if (['GROUP_UPLOAD', 'PEER_REVIEW'].indexOf(eff) < 0) fail_('BAD_STATE');
+    var groupIdT = mlCleanText_(data.groupId || '', 16).toUpperCase();
+    grpTab = mlRoundTabName_(s, 'Groups');
+    var groupsT = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+    target = groupsT.filter(function (g) { return g.group_id === groupIdT; })[0];
+    if (!target) fail_('INVALID_GROUP');
+    actorRole = 'teacher';
+  } else {
+    var auth = mlRequireStudentClaim_(book, data, false);
+    s = auth.session;
+    var active = mlGetActiveSession_(book);
+    if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
+    eff = mlEffectivePhase_(s);
+    grpTab = mlRoundTabName_(s, 'Groups');
+    var groups = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+    target = mlFindStudentGroup_(groups, String(auth.row.student_id));
+    if (!target) fail_('GROUP_NOT_REGISTERED');
+    if (data.groupId && String(data.groupId).toUpperCase() !== target.group_id) fail_('ACCESS_DENIED');
+    if (!mlCanGroupEditUpload_(s, target.group_id, eff)) fail_('NOT_OPEN');
+    actorRole = 'student';
+  }
+
+  if (target.upload_status === 'FINALIZED') fail_('GROUP_LOCKED');
+
+  var oldFileId = target.pre_revision_file_ids[page - 1];
+  if (!oldFileId) {
+    return {
+      deleted: true,
+      idempotent: true,
+      groupId: target.group_id,
+      page: page,
+      uploadStatus: target.upload_status,
+      pagesUploaded: [Boolean(target.pre_revision_file_ids[0]), Boolean(target.pre_revision_file_ids[1])]
+    };
+  }
+
+  try { DriveApp.getFileById(oldFileId).setTrashed(true); } catch (e) {}
+
+  var now = mlNow_();
+  target.pre_revision_file_ids[page - 1] = null;
+  target.pre_revision_meta[page - 1] = null;
+  target.upload_status = mlGroupUploadStatus_(target.pre_revision_file_ids);
+  target.source = (target.pre_revision_file_ids[0] || target.pre_revision_file_ids[1]) ? 'digital' : null;
+  target.updated_at = mlIso_(now);
+
+  mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+  mlAudit_(book, s.session_id, actorRole, 'DELETE_GROUP_PAGE', target.group_id + ':P' + page, { uploadStatus: target.upload_status });
+  SpreadsheetApp.flush();
+
+  return {
+    deleted: true,
+    groupId: target.group_id,
+    page: page,
+    uploadStatus: target.upload_status,
+    pagesUploaded: [Boolean(target.pre_revision_file_ids[0]), Boolean(target.pre_revision_file_ids[1])]
+  };
+}
+
+/**
+ * Reopen a finalized group upload so students can delete/replace blurry or wrong photos.
+ * - Students can ONLY self-reopen while phase is still GROUP_UPLOAD (pre-revision locks once PEER_REVIEW starts).
+ * - Teachers can reopen a specific group during GROUP_UPLOAD or PEER_REVIEW (unlocks only that group without disrupting the rest of the class).
+ */
+function mlReopenGroupUpload_(book, data, isTeacher) {
+  var s, eff, target, grpTab, actorRole;
+  if (isTeacher) {
+    s = mlResolveTeacherSession_(book, data.sessionId);
+    eff = mlEffectivePhase_(s);
+    if (eff === 'ARCHIVED') fail_('SESSION_ARCHIVED');
+    if (['GROUP_UPLOAD', 'PEER_REVIEW'].indexOf(eff) < 0) fail_('BAD_STATE');
+    var groupIdT = mlCleanText_(data.groupId || '', 16).toUpperCase();
+    grpTab = mlRoundTabName_(s, 'Groups');
+    var groupsT = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+    target = groupsT.filter(function (g) { return g.group_id === groupIdT; })[0];
+    if (!target) fail_('INVALID_GROUP');
+    actorRole = 'teacher';
+  } else {
+    var auth = mlRequireStudentClaim_(book, data, false);
+    s = auth.session;
+    var active = mlGetActiveSession_(book);
+    if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
+    eff = mlEffectivePhase_(s);
+    if (eff !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+    grpTab = mlRoundTabName_(s, 'Groups');
+    var groups = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+    target = mlFindStudentGroup_(groups, String(auth.row.student_id));
+    if (!target) fail_('GROUP_NOT_REGISTERED');
+    if (data.groupId && String(data.groupId).toUpperCase() !== target.group_id) fail_('ACCESS_DENIED');
+    actorRole = 'student';
+  }
+
+  var alreadyUnlocked = !isTeacher
+    ? target.upload_status !== 'FINALIZED'
+    : (target.upload_status !== 'FINALIZED' && target.upload_status !== 'PAPER_FALLBACK' && (eff !== 'PEER_REVIEW' || mlIsGroupEditUnlocked_(s, target.group_id)));
+
+  if (alreadyUnlocked) {
+    return {
+      reopened: true,
+      idempotent: true,
+      groupId: target.group_id,
+      uploadStatus: target.upload_status,
+      teacherEditUnlocked: mlIsGroupEditUnlocked_(s, target.group_id),
+      pagesUploaded: [Boolean(target.pre_revision_file_ids[0]), Boolean(target.pre_revision_file_ids[1])]
+    };
+  }
+
+  var now = mlNow_();
+  var prevStatus = target.upload_status;
+  target.upload_status = mlGroupUploadStatus_(target.pre_revision_file_ids);
+  target.registration_status = target.member_ids.length ? 'REGISTERED' : 'OPEN';
+  target.receipt = null;
+  target.uploaded_at = null;
+  if (target.source === 'paper') {
+    target.source = (target.pre_revision_file_ids[0] || target.pre_revision_file_ids[1]) ? 'digital' : null;
+  }
+  target.updated_at = mlIso_(now);
+
+  mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+
+  if (isTeacher && eff === 'PEER_REVIEW') {
+    if (!Array.isArray(s.config.editUnlockedGroups)) s.config.editUnlockedGroups = [];
+    if (s.config.editUnlockedGroups.indexOf(target.group_id) < 0) {
+      s.config.editUnlockedGroups.push(target.group_id);
+      mlUpsertTabRow_(book, ML_TABS.sessions, ML_HEADERS.sessions, function (r) {
+        return String(r.session_id) === s.session_id;
+      }, mlSessionToRow_(s), ['session_id', 'label', 'room', 'tab_name', 'join_pin']);
+      mlInvalidateMetaCache_();
+    }
+  }
+
+  mlAudit_(book, s.session_id, actorRole, isTeacher ? 'TEACHER_REOPEN_GROUP_UPLOAD' : 'REOPEN_GROUP_UPLOAD', target.group_id, { from: prevStatus, to: target.upload_status, phase: eff });
+  SpreadsheetApp.flush();
+
+  return {
+    reopened: true,
+    groupId: target.group_id,
+    uploadStatus: target.upload_status,
+    teacherEditUnlocked: mlIsGroupEditUnlocked_(s, target.group_id),
+    pagesUploaded: [Boolean(target.pre_revision_file_ids[0]), Boolean(target.pre_revision_file_ids[1])]
+  };
+}
+
 /** Finalize group Worksheet A upload after BOTH page 1 and page 2 are confirmed; locks pre-revision evidence. */
 function mlFinalizeGroup_(book, data) {
   var auth = mlRequireStudentClaim_(book, data, true);
@@ -804,7 +993,8 @@ function mlFinalizeGroup_(book, data) {
 
   var active = mlGetActiveSession_(book);
   if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
-  if (mlEffectivePhase_(s) !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+  var eff = mlEffectivePhase_(s);
+  if (!mlCanGroupEditUpload_(s, target.group_id, eff)) fail_('NOT_OPEN');
   if (!target.pre_revision_file_ids[0] || !target.pre_revision_file_ids[1]) fail_('INCOMPLETE_UPLOAD');
 
   var now = mlNow_();
@@ -817,7 +1007,70 @@ function mlFinalizeGroup_(book, data) {
   target.updated_at = mlIso_(now);
 
   mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+
+  // Clear one-time teacher peer-review unlock once group re-finalizes
+  if (mlIsGroupEditUnlocked_(s, target.group_id)) {
+    s.config.editUnlockedGroups = s.config.editUnlockedGroups.filter(function (id) { return id !== target.group_id; });
+    mlUpsertTabRow_(book, ML_TABS.sessions, ML_HEADERS.sessions, function (r) {
+      return String(r.session_id) === s.session_id;
+    }, mlSessionToRow_(s), ['session_id', 'label', 'room', 'tab_name', 'join_pin']);
+    mlInvalidateMetaCache_();
+  }
+
   mlAudit_(book, s.session_id, 'student', 'FINALIZE_GROUP_UPLOAD', target.group_id, { receipt: receipt });
+  SpreadsheetApp.flush();
+
+  return {
+    finalized: true,
+    groupId: target.group_id,
+    receipt: receipt,
+    uploadedAt: now
+  };
+}
+
+/** Teacher finalizes a group upload (e.g. after assisting a group with a replacement photo). */
+function mlTeacherFinalizeGroup_(book, data) {
+  var s = mlResolveTeacherSession_(book, data.sessionId);
+  var eff = mlEffectivePhase_(s);
+  if (eff === 'ARCHIVED') fail_('SESSION_ARCHIVED');
+  if (['GROUP_UPLOAD', 'PEER_REVIEW'].indexOf(eff) < 0) fail_('BAD_STATE');
+  var groupId = mlCleanText_(data.groupId || '', 16).toUpperCase();
+  var grpTab = mlRoundTabName_(s, 'Groups');
+  var groups = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
+  var target = groups.filter(function (g) { return g.group_id === groupId; })[0];
+  if (!target) fail_('INVALID_GROUP');
+
+  if (target.upload_status === 'FINALIZED' && target.receipt) {
+    return {
+      finalized: true,
+      idempotent: true,
+      groupId: target.group_id,
+      receipt: target.receipt,
+      uploadedAt: target.uploaded_at
+    };
+  }
+  if (!target.pre_revision_file_ids[0] || !target.pre_revision_file_ids[1]) fail_('INCOMPLETE_UPLOAD');
+
+  var now = mlNow_();
+  var receipt = 'GRP-' + mlShortId_();
+  target.registration_status = 'FINALIZED';
+  target.upload_status = 'FINALIZED';
+  target.uploaded_at = now;
+  target.receipt = receipt;
+  target.source = 'digital';
+  target.updated_at = mlIso_(now);
+
+  mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+
+  if (mlIsGroupEditUnlocked_(s, target.group_id)) {
+    s.config.editUnlockedGroups = s.config.editUnlockedGroups.filter(function (id) { return id !== target.group_id; });
+    mlUpsertTabRow_(book, ML_TABS.sessions, ML_HEADERS.sessions, function (r) {
+      return String(r.session_id) === s.session_id;
+    }, mlSessionToRow_(s), ['session_id', 'label', 'room', 'tab_name', 'join_pin']);
+    mlInvalidateMetaCache_();
+  }
+
+  mlAudit_(book, s.session_id, 'teacher', 'TEACHER_FINALIZE_GROUP_UPLOAD', target.group_id, { receipt: receipt });
   SpreadsheetApp.flush();
 
   return {
@@ -1304,6 +1557,7 @@ function mlDashboard_(book, data) {
       uploadStatus: g.upload_status,
       pagesUploaded: [Boolean(g.pre_revision_file_ids[0]), Boolean(g.pre_revision_file_ids[1])],
       pageMeta: g.pre_revision_meta,
+      teacherEditUnlocked: mlIsGroupEditUnlocked_(s, g.group_id),
       revisionCount: g.revision_file_ids.length,
       uploadedAt: g.uploaded_at,
       receipt: g.receipt,

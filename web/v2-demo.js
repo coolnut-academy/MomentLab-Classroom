@@ -605,7 +605,7 @@ function renderDemoGroup(d) {
           <div class="upload-slot ${g.pages[pg - 1] ? 'uploaded' : ''}">
             <div style="display:flex;justify-content:space-between"><strong>ใบงาน A · หน้า ${pg}</strong><span class="pill ${g.pages[pg - 1] ? 'done' : 'locked'}">${g.pages[pg - 1] ? 'พร้อมแล้ว' : 'ยังไม่มีภาพ'}</span></div>
             <div class="upload-preview-wrap">
-              ${g.pages[pg - 1] ? `<img src="${g.pages[pg - 1]}" alt="ใบงานจำลองหน้า ${pg}">` : '<span class="muted" style="font-size:12px">เลือกภาพจากเครื่องหรือกดปุ่มเติมภาพตัวอย่าง</span>'}
+              ${g.pages[pg - 1] ? `<img src="${g.pages[pg - 1]}" alt="ใบงานจำลองหน้า ${pg}" data-zoom-src="demo:${pg}" title="แตะเพื่อขยายดูความชัด">` : '<span class="muted" style="font-size:12px">เลือกภาพจากเครื่องหรือกดปุ่มเติมภาพตัวอย่าง</span>'}
             </div>
             ${!g.finalized && g.pages[pg - 1] ? `
               <div class="rotate-bar">
@@ -613,13 +613,21 @@ function renderDemoGroup(d) {
                 <button type="button" class="button" data-demo-rotate-page="${pg}" data-demo-rotate-dir="1">${icon('rotate-right')} หมุนขวา 90°</button>
               </div>
             ` : ''}
-            ${!g.finalized ? `<label class="button" style="cursor:pointer">${icon('upload')} เลือกภาพจากเครื่อง (หน้า ${pg})<input type="file" accept="image/*" data-demo-upload-page="${pg}" style="display:none"></label>` : ''}
+            ${!g.finalized ? `
+              <div class="upload-actions-row">
+                <label class="button ${g.pages[pg - 1] ? '' : 'primary'}" style="cursor:pointer">${icon('camera')} ${g.pages[pg - 1] ? 'เปลี่ยนภาพ' : `ถ่ายภาพ / เลือกรูปหน้า ${pg}`}<input type="file" accept="image/*" data-demo-upload-page="${pg}" style="display:none"></label>
+                ${g.pages[pg - 1] ? `<button type="button" class="button danger" data-demo-delete-page="${pg}">${icon('trash')} ลบภาพ</button>` : ''}
+              </div>
+            ` : ''}
           </div>
         `).join('')}
       </div>
       ${g.finalized ? `
         <div class="receipt" style="max-width:none;margin:16px 0"><strong>ยืนยันส่งใบงาน A เรียบร้อยแล้ว (DEMO)</strong><br>รหัสอ้างอิง: ${esc(g.receipt)} · เวลา: ${mlFormatTime(g.uploadedAt)}</div>
-        <div class="btn-row"><button class="button primary" data-demo-group-step="peer">ไปขั้นถัดไป: ประเมินกลุ่มเพื่อน ${icon('arrow')}</button></div>
+        <div class="btn-row">
+          <button class="button" data-demo-action="reopenDemoGroup">${icon('edit')} แก้ไข / ลบภาพแล้วโพสใหม่</button>
+          <button class="button primary" data-demo-group-step="peer">ไปขั้นถัดไป: ประเมินกลุ่มเพื่อน ${icon('arrow')}</button>
+        </div>
       ` : `
         <div class="btn-row"><button class="button primary" data-demo-action="finalizeDemoGroup" ${!both ? 'disabled' : ''}>${icon('send')} ยืนยันส่งใบงาน A ทั้ง 2 หน้า</button></div>
       `}
@@ -1064,6 +1072,18 @@ function handleDemoClick(e) {
     return true;
   }
 
+  const demoDelPage = e.target.closest('[data-demo-delete-page]');
+  if (demoDelPage) {
+    const pg = Number(demoDelPage.dataset.demoDeletePage);
+    if (!d.group.finalized && d.group.pages[pg - 1]) {
+      d.group.pages[pg - 1] = null;
+      saveDemoState();
+      notify(`ลบภาพใบงานจำลองหน้า ${pg} แล้ว สามารถอัปโหลดภาพใหม่ได้ทันที`);
+      render();
+    }
+    return true;
+  }
+
   const demoRot = e.target.closest('[data-demo-rotate-page]');
   if (demoRot) {
     const pg = Number(demoRot.dataset.demoRotatePage);
@@ -1123,6 +1143,13 @@ function handleDemoClick(e) {
       saveDemoState();
       notify('ยืนยันส่งใบงาน A ทั้ง 2 หน้าในโหมดทดสอบแล้ว');
       render();
+    } else if (act === 'reopenDemoGroup') {
+      d.group.finalized = false;
+      d.group.receipt = null;
+      d.group.uploadedAt = null;
+      saveDemoState();
+      notify('เปิดโหมดแก้ไขภาพใบงานจำลองแล้ว สามารถลบหรือเปลี่ยนภาพใหม่ได้');
+      render();
     } else if (act === 'editDemoReview') {
       d.group.reviewReceipt = null;
       saveDemoState();
@@ -1150,6 +1177,8 @@ async function handleDemoFileChange(e) {
     render();
   } catch (err) {
     notify(ML_ERRORS[err.message] || 'ไม่สามารถอ่านไฟล์ภาพได้', true);
+  } finally {
+    input.value = '';
   }
   return true;
 }
