@@ -498,7 +498,7 @@ function renderDemoPre(d) {
           <h2>Precheck + Predict (4 ข้อชุดเดียว · DEMO)</h2>
           <p>${esc(id.displayFirst)} ${esc(id.displayLast)} · เลขที่ ${id.displayNo} · <span id="demoPreProg">Precheck ${answered}/3 ข้อ</span></p>
         </div>
-        <div style="text-align:right"><p>เวลาตัวอย่าง</p><div class="timer">06:00</div></div>
+        <div style="text-align:right"><span class="pill open">โหมดทดลอง · 4 ข้อ</span></div>
       </div>
 
       <form id="demoPreForm">
@@ -736,7 +736,7 @@ function renderDemoPost(d) {
           <h2>Postcheck + Exit Ticket (ทำด้วยตนเอง · DEMO)</h2>
           <p>${esc(id.displayFirst)} ${esc(id.displayLast)} · เลขที่ ${id.displayNo} · <span id="demoPostProg">ตอบแล้ว ${ansCount}/4 ข้อ</span></p>
         </div>
-        <div style="text-align:right"><p>เวลาตัวอย่าง</p><div class="timer">05:00</div></div>
+        <div style="text-align:right"><span class="pill open">โหมดทดลอง · 6 ข้อ</span></div>
       </div>
 
       <form id="demoPostForm">

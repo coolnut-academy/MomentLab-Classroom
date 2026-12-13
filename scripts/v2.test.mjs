@@ -290,8 +290,14 @@ test('SES-03: strict phase gating, cannot jump to POST_OPEN early, server deadli
     predictPositionCm: 70, predictReason: 'สมดุลโมเมนต์'
   }).code, 'SUBMISSION_CONFLICT');
 
-  // Cannot reopen PRE_OPEN after PRE_CLOSED
+  // Cannot reopen PRE_OPEN after PRE_CLOSED without explicit teacher forceJump
   assert.equal(h.tApi('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' }).code, 'BAD_STATE');
+
+  // With explicit teacher forceJump: true (1-click Guideline jump), teacher can jump straight forward or step back freely!
+  const jumpedUp = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_UPLOAD', forceJump: true });
+  assert.equal(jumpedUp.phase, 'GROUP_UPLOAD');
+  const jumpedBack = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_REGISTER', forceJump: true });
+  assert.equal(jumpedBack.phase, 'GROUP_REGISTER');
 });
 
 // ============================================================================

@@ -1134,13 +1134,26 @@ body.clock-fs-open .toast { top: 22px; bottom: auto; z-index: 110; }
 /* ============================================================================
    60-Minute Visual Guideline Strip + Numbered Teacher Steps
    ============================================================================ */
+.guideline-head-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 12px 0 6px;
+}
+.guideline-hint {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
 .guideline-strip {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
-  margin: 14px 0 10px;
+  margin: 0 0 10px;
 }
 .guide-step {
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
   background: var(--bg-subtle);
   border: 1.5px solid var(--border-subtle);
   border-radius: 12px;
@@ -1148,9 +1161,17 @@ body.clock-fs-open .toast { top: 22px; bottom: auto; z-index: 110; }
   display: flex;
   flex-direction: column;
   gap: 2px;
-  opacity: 0.72;
-  transition: border-color .15s, box-shadow .15s, opacity .15s;
+  opacity: 0.78;
+  transition: border-color .15s, box-shadow .15s, opacity .15s, transform .12s;
 }
+.guide-step.clickable { cursor: pointer; }
+.guide-step.clickable:hover {
+  opacity: 1;
+  border-color: var(--border-accent);
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(29, 78, 216, 0.14);
+}
+.guide-step:disabled { cursor: default; }
 .guide-step-top {
   display: flex;
   justify-content: space-between;
@@ -1845,6 +1866,151 @@ body.ws-fs-open .toast { bottom: 18px; top: auto; z-index: 120; }
 .zoom-img-frame { position: relative; max-width: none; margin: 0 auto; }
 .zoom-img-frame .zoom-modal-img { width: 100%; height: auto; max-height: none; display: block; border-radius: 8px; }
 
+/* ============================================================================
+   Ultra-Clean 3-Activity Teacher Bar, Per-Activity Control Card & Evidence Card
+   ============================================================================ */
+.teacher-session-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background: var(--bg-subtle);
+  border: 1.5px solid var(--border-color);
+}
+.teacher-session-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.teacher-live-stat {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--ink-heading);
+}
+.activity-tab-bar {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.activity-tabs-main {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.activity-tab {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 54px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  text-align: center;
+  transition: transform .12s, box-shadow .15s, border-color .15s;
+}
+.act-tab-head {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  line-height: 1.3;
+}
+.activity-tab:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-accent);
+}
+.act-tab-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  font-weight: 800;
+  background: var(--bg-soft);
+  color: var(--ink-heading);
+  flex-shrink: 0;
+}
+.activity-tab.active .act-tab-num {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+[data-theme="dark"] .activity-tab.active .act-tab-num {
+  background: rgba(0, 0, 0, 0.25);
+  color: #000000;
+}
+.utility-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 52px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  flex-shrink: 0;
+}
+.utility-tab svg { width: 16px; height: 16px; }
+
+.activity-control-card {
+  background: var(--bg-surface);
+  border: 2px solid var(--border-accent);
+  border-radius: 18px;
+  padding: 16px 18px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-sm);
+  display: grid;
+  gap: 12px;
+}
+.activity-control-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.activity-stage-btns {
+  display: flex;
+  gap: 9px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color);
+}
+.activity-stage-btns .button {
+  min-height: 44px;
+  font-weight: 700;
+}
+
+.evidence-archive-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 18px 20px;
+  border-radius: 18px;
+  background: var(--bg-accent-soft);
+  border: 1.5px solid var(--border-accent);
+}
+.evidence-archive-card h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--ink-heading);
+}
+
 /* Responsive Portrait Mobile (320 / 390) & Tablet (768) */
 @media (max-width: 960px) {
   .v2-hero { grid-template-columns: 1fr; gap: 18px; padding: 20px; }
@@ -1855,6 +2021,7 @@ body.ws-fs-open .toast { bottom: 18px; top: auto; z-index: 120; }
   .upload-grid { grid-template-columns: 1fr; }
   .guideline-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .team-board-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .activity-tabs-main { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
   .topbar { margin: 8px 8px 0; height: 62px; padding: 0 10px; border-radius: 16px; top: 6px; gap: 6px; }

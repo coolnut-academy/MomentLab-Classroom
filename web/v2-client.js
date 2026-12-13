@@ -21,18 +21,18 @@ const ML_ACTIVITY_TIMER_DEFAULTS_MS = {
 const ML_SOFT_TIMED_PHASES = ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'B_PRACTICE'];
 
 const ML_PHASE_META = {
-  PREP: { label: 'เตรียมเปิดกิจกรรม · นักเรียนเช็กชื่อรอ', short: 'เตรียมรอบ', next: 'PRE_OPEN', nextLabel: 'เริ่มจับเวลา Precheck + Predict (3 นาที)', confirm: true },
-  PRE_OPEN: { label: 'ช่วงที่ 2 · กำลังทำ Precheck + Predict', short: 'Precheck เปิด', next: 'PRE_CLOSED', nextLabel: 'ปิดรับ Precheck + Predict', confirm: true },
-  PRE_CLOSED: { label: 'ช่วงที่ 3 · ปิดรับ Precheck แล้ว · พร้อมดูผลทาย', short: 'ปิด Precheck', next: 'DEMO', nextLabel: 'เข้าช่วงสาธิตแบบจำลองคาน & ไม้เมตรจริง', confirm: false },
-  DEMO: { label: 'ช่วงที่ 3 · สาธิตแบบจำลองคานและทดลองจริงหน้าห้อง', short: 'สาธิต/ทดลอง', next: 'GROUP_REGISTER', nextLabel: 'เริ่มช่วง 4.1 ใบงาน A + ลงทะเบียนกลุ่ม (18 นาที)', confirm: false },
-  GROUP_REGISTER: { label: 'ช่วงที่ 4.1 · ทำใบงาน A ทดลองจริง & ลงทะเบียนกลุ่ม', short: 'ใบงาน A (18 น.)', next: 'GROUP_UPLOAD', nextLabel: 'เริ่มช่วง 4.2 ถ่ายรูปส่งใบงาน A 2 หน้า (2 นาที)', confirm: false },
-  GROUP_UPLOAD: { label: 'ช่วงที่ 4.2 · ถ่ายภาพใบงาน A 2 หน้าส่งขึ้นเว็บ', short: 'ส่งภาพ A (2 น.)', next: 'PEER_REVIEW', nextLabel: 'เริ่มช่วง 4.3 ประเมินเพื่อน + โหวตดาว (4 นาที)', confirm: true },
-  PEER_REVIEW: { label: 'ช่วงที่ 4.3 · ประเมินเพื่อน 8 คู่ (ใบคะแนน 12 + โหวตดาว)', short: 'โหวตดาว (4 น.)', next: 'GROUP_DISCUSS', nextLabel: 'หยุดจับเวลา · เข้าช่วง 5 พรีเซนต์และแก้ปากกาต่างสี', confirm: true },
-  GROUP_DISCUSS: { label: 'ช่วงที่ 5 · กลุ่มดาวมากสุดพรีเซนต์ + แก้ปากกาต่างสี', short: 'พรีเซนต์/แก้ A', next: 'B_PRACTICE', nextLabel: 'เข้าช่วง 6 คุยเรื่องประแจ & ใบงาน B กระดาษ', confirm: false },
-  B_PRACTICE: { label: 'ช่วงที่ 6 · คุยเรื่องประแจ + ลองเริ่มใบงาน B (ที่เหลือส่งคาบหน้า)', short: 'ใบงาน B', next: 'POST_OPEN', nextLabel: 'เริ่มช่วง 7 Postcheck + Exit Ticket (5 นาที)', confirm: true },
-  POST_OPEN: { label: 'ช่วงที่ 7 · กำลังสอบหลังเรียน Postcheck + Exit Ticket', short: 'Postcheck เปิด', next: 'POST_CLOSED', nextLabel: 'ปิดรับ Postcheck + Exit Ticket', confirm: true },
-  POST_CLOSED: { label: 'ช่วงที่ 8 · ปิดรับ Postcheck แล้ว · คุยสรุปปิดคาบ', short: 'ปิดคาบ', next: 'ARCHIVED', nextLabel: 'ปิดรอบและเก็บถาวร (Archived)', confirm: true },
-  ARCHIVED: { label: 'รอบที่จัดเก็บถาวรแล้ว (อ่านอย่างเดียว)', short: 'เก็บถาวร', next: null, nextLabel: '', confirm: false }
+  PREP: { label: 'เตรียมพร้อมเปิดรอบ · นักเรียนเช็กชื่อรอ', short: 'เตรียมรอบ', tab: 'overview' },
+  PRE_OPEN: { label: 'กิจกรรมที่ 1 · เปิดรับ Precheck + คาดการณ์ข้อ 4', short: 'กิจกรรม 1: เปิดรับ', tab: 'overview' },
+  PRE_CLOSED: { label: 'กิจกรรมที่ 1 · ปิดรับแล้ว · ดูแนวคิด & ผลทายข้อ 4', short: 'กิจกรรม 1: ปิดรับ', tab: 'overview' },
+  DEMO: { label: 'กิจกรรมที่ 1 · สาธิตแบบจำลองคาน & ไม้เมตรจริง', short: 'สาธิตข้อ 4', tab: 'overview' },
+  GROUP_REGISTER: { label: 'กิจกรรมที่ 2 · ลงทะเบียนกลุ่ม (ใบงาน A)', short: 'กิจกรรม 2: ลงกลุ่ม', tab: 'groups' },
+  GROUP_UPLOAD: { label: 'กิจกรรมที่ 2 · เปิดลงทะเบียน & อัปโหลดใบงาน A', short: 'กิจกรรม 2: อัปโหลด A', tab: 'groups' },
+  PEER_REVIEW: { label: 'กิจกรรมที่ 2 · เปิดประเมินเพื่อน & โหวตดาว (1–3 ดาว)', short: 'กิจกรรม 2: โหวตดาว', tab: 'groups' },
+  GROUP_DISCUSS: { label: 'กิจกรรมที่ 2 · ปิดโหวต · พรีเซนต์ & อ่านคอมเมนต์', short: 'กิจกรรม 2: พรีเซนต์', tab: 'groups' },
+  B_PRACTICE: { label: 'ช่วงเชื่อมโยง · ประแจ & ใบงาน B รายบุคคล', short: 'ประแจ/ใบงาน B', tab: 'outcomes' },
+  POST_OPEN: { label: 'กิจกรรมที่ 3 · เปิดรับ Postcheck (4 ข้อ) + สะท้อนผล (2 ข้อ)', short: 'กิจกรรม 3: เปิดรับ', tab: 'outcomes' },
+  POST_CLOSED: { label: 'กิจกรรมที่ 3 · ปิดรับแล้ว · ดูผลเทียบก่อน–หลัง', short: 'กิจกรรม 3: ปิดรับ', tab: 'outcomes' },
+  ARCHIVED: { label: 'ปิดรอบและเก็บผลงานถาวรแล้ว (อ่านอย่างเดียว)', short: 'เก็บถาวรแล้ว', tab: 'outcomes' }
 };
 
 /** Ordered 60-minute classroom guideline milestones for Teacher Dashboard live tracker. */

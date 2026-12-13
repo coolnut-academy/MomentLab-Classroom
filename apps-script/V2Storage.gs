@@ -367,8 +367,19 @@ function mlWriteTabRows_(book, name, expectedHeaders, objects, textCols) {
 
 /** Update a single existing row by _row index or append a new row. */
 function mlUpsertTabRow_(book, name, expectedHeaders, matchFn, obj, textCols) {
-  var sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
-  var headers = mlSheetHeaders_(sheet);
+  var sheet = book.getSheetByName(name);
+  var headers;
+  if (!sheet || sheet.getLastRow() < 1) {
+    sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
+    headers = mlSheetHeaders_(sheet);
+  } else {
+    headers = mlSheetHeaders_(sheet);
+    var missing = expectedHeaders.filter(function (h) { return headers.indexOf(h) < 0; });
+    if (missing.length) {
+      sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
+      headers = mlSheetHeaders_(sheet);
+    }
+  }
   var targetRow = obj._row || 0;
   if (!targetRow && matchFn) {
     var existing = mlReadTab_(book, name);
@@ -395,13 +406,25 @@ function mlUpsertTabRow_(book, name, expectedHeaders, matchFn, obj, textCols) {
 }
 
 function mlAppendTabRow_(book, name, expectedHeaders, obj, textCols) {
-  var sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
-  var headers = mlSheetHeaders_(sheet);
+  var sheet = book.getSheetByName(name);
+  var headers;
+  if (!sheet || sheet.getLastRow() < 1) {
+    sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
+    headers = mlSheetHeaders_(sheet);
+  } else {
+    headers = mlSheetHeaders_(sheet);
+    var missing = expectedHeaders.filter(function (h) { return headers.indexOf(h) < 0; });
+    if (missing.length) {
+      sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
+      headers = mlSheetHeaders_(sheet);
+    }
+  }
   var targetRow = Math.max(sheet.getLastRow() + 1, 2);
   var prevMax = sheet.getMaxRows();
   if (targetRow > prevMax) {
-    sheet.insertRowsAfter(prevMax, 200);
-    mlFormatTextCols_(sheet, headers, textCols, prevMax + 1, 200);
+    var addRows = Math.max(200, targetRow - prevMax + 50);
+    sheet.insertRowsAfter(prevMax, addRows);
+    mlFormatTextCols_(sheet, headers, textCols, prevMax + 1, addRows);
   }
   var rowValues = headers.map(function (h) {
     return mlCellForSheet_(Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : null);
@@ -1205,17 +1228,18 @@ function mlResolveTeacherSession_(book, sessionId) {
   return active;
 }
 
-/** Valid teacher phase transitions (no reopening closed quizzes, no skipping pre to post from PREP). */
+/** Teacher phase transition: supports guided flow AND fast 1-click forceJump across any non-ARCHIVED step. */
 function mlSetPhase_(book, data) {
   var s = mlResolveTeacherSession_(book, data.sessionId);
-  var active = mlGetActiveSession_(book);
-  if (!active || active.session_id !== s.session_id) fail_('SESSION_ARCHIVED');
+  var activeId = mlGetSettingsMap_(book).active_session_id;
+  if (!activeId || activeId !== s.session_id) fail_('SESSION_ARCHIVED');
   var now = mlNow_();
   var current = mlEffectivePhase_(s, now);
   if (current === 'ARCHIVED') fail_('SESSION_ARCHIVED');
 
   var target = String(data.phase || '').toUpperCase();
   if (ML_PHASES.indexOf(target) < 0) fail_('INVALID_REQUEST');
+  if (target === current) return mlPublicSessionView_(s, true);
 
   // Allow adjusting duration/predict override while still in PREP before opening
   if (current === 'PREP' && target === 'PRE_OPEN') {
@@ -1235,23 +1259,26 @@ function mlSetPhase_(book, data) {
     s.post_duration_ms = postDur;
   }
 
-  var allowed = {
-    PREP: ['PRE_OPEN', 'ARCHIVED'],
-    PRE_OPEN: ['PRE_CLOSED'],
-    PRE_CLOSED: ['DEMO', 'GROUP_REGISTER', 'ARCHIVED'],
-    DEMO: ['GROUP_REGISTER', 'GROUP_UPLOAD', 'ARCHIVED'],
-    GROUP_REGISTER: ['GROUP_UPLOAD', 'B_PRACTICE', 'ARCHIVED'],
-    GROUP_UPLOAD: ['PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'ARCHIVED'],
-    PEER_REVIEW: ['GROUP_DISCUSS', 'B_PRACTICE', 'ARCHIVED'],
-    GROUP_DISCUSS: ['B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
-    B_PRACTICE: ['POST_OPEN', 'ARCHIVED'],
-    POST_OPEN: ['POST_CLOSED'],
-    POST_CLOSED: ['ARCHIVED'],
-    ARCHIVED: []
-  };
+  var forceJump = Boolean(data.forceJump);
+  if (!forceJump) {
+    var allowed = {
+      PREP: ['PRE_OPEN', 'DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'ARCHIVED'],
+      PRE_OPEN: ['PRE_CLOSED', 'DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
+      PRE_CLOSED: ['DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
+      DEMO: ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
+      GROUP_REGISTER: ['GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
+      GROUP_UPLOAD: ['GROUP_REGISTER', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
+      PEER_REVIEW: ['GROUP_UPLOAD', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
+      GROUP_DISCUSS: ['GROUP_UPLOAD', 'PEER_REVIEW', 'B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
+      B_PRACTICE: ['GROUP_DISCUSS', 'POST_OPEN', 'ARCHIVED'],
+      POST_OPEN: ['POST_CLOSED', 'ARCHIVED'],
+      POST_CLOSED: ['ARCHIVED'],
+      ARCHIVED: []
+    };
 
-  if ((allowed[current] || []).indexOf(target) < 0) {
-    fail_('BAD_STATE');
+    if ((allowed[current] || []).indexOf(target) < 0) {
+      fail_('BAD_STATE');
+    }
   }
 
   s.phase = target;
@@ -1262,17 +1289,16 @@ function mlSetPhase_(book, data) {
   }
   s.config.timerPausedRemainingMs = null;
   if (target === 'PRE_OPEN') {
-    s.phase_deadline = now + s.pre_duration_ms;
-    s.config.timerDurationMs = s.pre_duration_ms;
+    s.phase_deadline = data.startTimer === false ? null : (now + s.pre_duration_ms);
+    s.config.timerDurationMs = data.startTimer === false ? null : s.pre_duration_ms;
   } else if (target === 'POST_OPEN') {
-    s.phase_deadline = now + s.post_duration_ms;
-    s.config.timerDurationMs = s.post_duration_ms;
+    s.phase_deadline = data.startTimer === false ? null : (now + s.post_duration_ms);
+    s.config.timerDurationMs = data.startTimer === false ? null : s.post_duration_ms;
   } else if (target === 'GROUP_REGISTER' || target === 'GROUP_UPLOAD' || target === 'PEER_REVIEW') {
     var actMs = ML_ACTIVITY_TIMER_DEFAULTS_MS[target];
     s.phase_deadline = data.startTimer === false ? null : (now + actMs);
     s.config.timerDurationMs = data.startTimer === false ? null : actMs;
   } else if (target === 'B_PRACTICE') {
-    // Starts untimed for wrench discussion; teacher starts 3-min Worksheet B timer when ready
     s.phase_deadline = data.startTimer === true ? (now + ML_ACTIVITY_TIMER_DEFAULTS_MS.B_PRACTICE) : null;
     s.config.timerDurationMs = data.startTimer === true ? ML_ACTIVITY_TIMER_DEFAULTS_MS.B_PRACTICE : null;
   } else if (target === 'PRE_CLOSED' || target === 'POST_CLOSED') {
