@@ -1153,10 +1153,13 @@ function mlTeacherFinalizeGroup_(book, data) {
   };
 }
 
-/** Private authenticated image fetch — verifies role/session/room/group, prevents Drive fileId spoofing. */
+/** Private authenticated image fetch — verifies role/session/room/group, prevents Drive fileId spoofing.
+ * Supports page=1, page=2, or page='both' (single round-trip for 2x faster teacher/student viewing).
+ */
 function mlGetGroupImage_(book, data, isTeacher) {
-  var page = Number(data.page);
-  if (page !== 1 && page !== 2) fail_('INVALID_REQUEST');
+  var isBoth = String(data.page || '').toLowerCase() === 'both';
+  var page = isBoth ? 0 : Number(data.page);
+  if (!isBoth && page !== 1 && page !== 2) fail_('INVALID_REQUEST');
   var kind = data.kind === 'revision' ? 'revision' : 'pre';
   var groupId = mlCleanText_(data.groupId || '', 16).toUpperCase();
   var s;
@@ -1181,25 +1184,59 @@ function mlGetGroupImage_(book, data, isTeacher) {
   var target = groups.filter(function (g) { return g.group_id === groupId; })[0];
   if (!target) fail_('INVALID_GROUP');
 
-  var fileId = null;
-  if (kind === 'pre') {
-    fileId = target.pre_revision_file_ids[page - 1];
-  } else {
-    var revMatch = target.revision_file_ids.filter(function (r) { return Number(r.page) === page; });
-    fileId = revMatch.length ? revMatch[revMatch.length - 1].fileId : null;
+  function readOnePage_(pgNum) {
+    var fid = null;
+    if (kind === 'pre') {
+      fid = target.pre_revision_file_ids[pgNum - 1];
+    } else {
+      var revMatch = target.revision_file_ids.filter(function (r) { return Number(r.page) === pgNum; });
+      fid = revMatch.length ? revMatch[revMatch.length - 1].fileId : null;
+    }
+    if (!fid) return { fileId: null, mimeType: null, dataUrl: null, missing: true };
+    var file = DriveApp.getFileById(fid);
+    var blob = file.getBlob();
+    var mime = blob.getContentType() || 'image/jpeg';
+    var b64 = Utilities.base64Encode(blob.getBytes());
+    return {
+      fileId: fid,
+      mimeType: mime,
+      dataUrl: 'data:' + mime + ';base64,' + b64,
+      missing: false
+    };
   }
-  if (!fileId) fail_('IMAGE_NOT_FOUND');
 
-  var file = DriveApp.getFileById(fileId);
-  var blob = file.getBlob();
-  var mime = blob.getContentType() || 'image/jpeg';
-  var b64 = Utilities.base64Encode(blob.getBytes());
+  if (isBoth) {
+    var outPages = [null, null];
+    var outFileIds = [null, null];
+    var outErrors = [null, null];
+    [1, 2].forEach(function (pgNum) {
+      try {
+        var r = readOnePage_(pgNum);
+        outPages[pgNum - 1] = r.dataUrl;
+        outFileIds[pgNum - 1] = r.fileId;
+      } catch (e) {
+        outErrors[pgNum - 1] = String(e && e.message || 'READ_ERROR');
+      }
+    });
+    return {
+      groupId: groupId,
+      kind: kind,
+      page1: outPages[0],
+      page2: outPages[1],
+      fileIds: outFileIds,
+      errors: outErrors
+    };
+  }
+
+  var single = readOnePage_(page);
+  if (single.missing) fail_('IMAGE_NOT_FOUND');
   return {
     groupId: groupId,
     page: page,
     kind: kind,
-    mimeType: mime,
-    dataUrl: 'data:' + mime + ';base64,' + b64
+    fileId: single.fileId,
+    mimeType: single.mimeType,
+    dataUrl: single.dataUrl
   };
 }
 

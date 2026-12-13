@@ -1455,6 +1455,163 @@ body.clock-fs-open .toast { top: 22px; bottom: auto; z-index: 110; }
 .page-del-x:hover { background: #b91c1c; }
 .danger-link { color: #dc2626 !important; }
 [data-theme="dark"] .danger-link { color: #f87171 !important; }
+
+/* ============================================================================
+   Global Top Loading Progress Bar + Live Busy Pill + Inline Image Progress
+   ============================================================================ */
+@keyframes mlProgressIndet {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+@keyframes mlSpin {
+  to { transform: rotate(360deg); }
+}
+
+.global-progress-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 5px;
+  z-index: 200;
+  background: rgba(37, 99, 235, 0.14);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+.global-progress-bar.active { opacity: 1; }
+.global-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #2563eb 0%, #06b6d4 55%, #facc15 100%);
+  box-shadow: 0 0 12px rgba(37, 99, 235, 0.55);
+  transition: width 0.35s ease;
+}
+
+.global-busy-pill {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 201;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #ffffff;
+  border: 1.5px solid #38bdf8;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.32);
+  font-family: var(--font-display);
+  font-size: 0.86rem;
+  font-weight: 700;
+  pointer-events: none;
+  max-width: calc(100vw - 24px);
+  white-space: nowrap;
+}
+.global-busy-pill.hidden { display: none; }
+.busy-spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #fde047;
+  animation: mlSpin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+.img-loading-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 16px;
+  width: 100%;
+  max-width: 340px;
+  text-align: center;
+}
+.img-loading-bar {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border-color);
+  overflow: hidden;
+  position: relative;
+}
+.img-loading-bar-fill {
+  width: 42%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2563eb, #06b6d4, #facc15);
+  animation: mlProgressIndet 1.25s ease-in-out infinite;
+}
+.img-error-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 18px 14px;
+  color: var(--ink);
+}
+
+/* ============================================================================
+   Unmistakable Bright Yellow Stars + Explicit Parenthesized Count
+   ============================================================================ */
+.team-star-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ystar-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-size: 0.84rem;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.ystar-badge.lit {
+  background: #27200a;
+  color: #fef08a;
+  border: 2px solid #facc15;
+  box-shadow: 0 3px 10px rgba(234, 179, 8, 0.28);
+}
+[data-theme="dark"] .ystar-badge.lit {
+  background: #3b2805;
+  color: #fef08a;
+  border-color: #fde047;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.35);
+}
+.ystar-icons {
+  color: #fde047;
+  font-size: 1.08rem;
+  letter-spacing: 1px;
+  text-shadow: 0 0 8px rgba(250, 204, 21, 0.65);
+}
+.ystar-badge.zero {
+  background: var(--bg-soft);
+  color: var(--muted);
+  border: 1px solid var(--border-subtle);
+  font-weight: 600;
+}
+.ystar-empty { color: var(--muted); letter-spacing: 1px; }
+.ystar-inline {
+  color: #eab308;
+  font-size: 0.96rem;
+  letter-spacing: 1px;
+  text-shadow: 0 0 1px rgba(133, 77, 14, 0.55);
+}
+[data-theme="dark"] .ystar-inline { color: #fde047; }
+.ystar-chip-stars { color: #facc15; font-weight: 900; }
 .team-card-stats {
   display: flex;
   justify-content: space-between;
@@ -1834,6 +1991,8 @@ body.ws-fs-open .toast { bottom: 18px; top: auto; z-index: 120; }
 <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></symbol>
 </defs></svg>
 
+<div id="globalProgressBar" class="global-progress-bar" aria-hidden="true"><div id="globalProgressFill" class="global-progress-fill"></div></div>
+<div id="globalBusyPill" class="global-busy-pill hidden" role="status" aria-live="polite"><span class="busy-spinner"></span><span id="globalBusyText">กำลังประมวลผล...</span></div>
 <div class="workspace">
 <div id="envBanner" class="env-banner hidden" role="status"></div>
 <header class="topbar">
@@ -4035,9 +4194,13 @@ let projection = null;
 let teacherAutoPoll = true;
 let projectorClockFull = false;
 let projectorSplitFull = false;
+let projectorSplitGroupId = '';
 let wsZoomState = null; // { title, src, scale, maskHeader }
 let simRightPosCm = 70;
-let projectorImages = { groupId: '', page1: null, page2: null, loading: false };
+let projectorImages = { groupId: '', page1: null, page2: null, loading: false, errors: [null, null] };
+let teacherModalImages = { groupId: '', urls: [null, null], errors: [null, null] };
+const groupImageCache = new Map();
+let activeRefreshPromise = null;
 let rosterPreviewData = null;
 let rosterCsvCache = '';
 let rosterModeCache = 'merge';
@@ -4129,32 +4292,150 @@ function makeErr(code) {
   return err;
 }
 
-function rpc(action, data = {}, endpoint = 'api') {
+// Global Progress Bar & Busy Status Pill (gives instant visual feedback during Apps Script calls)
+let busyTasks = [];
+let busyTickTimer = null;
+let busyPct = 0;
+
+function mlRpcBusyLabel(action) {
+  const map = {
+    v2_setPhase: 'กำลังเปลี่ยนขั้นตอนกิจกรรม...',
+    v2_closePhase: 'กำลังปิดรับคำตอบ...',
+    v2_updateConfig: 'กำลังบันทึกการตั้งค่าและหน้าจอฉาย...',
+    v2_dashboard: 'กำลังอัปเดตข้อมูลห้องเรียน...',
+    v2_projection: 'กำลังอัปเดตหน้าจอฉาย...',
+    v2_listSessions: 'กำลังโหลดรายการรอบกิจกรรม...',
+    v2_getGroupImage: 'กำลังโหลดภาพใบงานจาก Google Drive...',
+    v2_uploadGroupPage: 'กำลังอัปโหลดภาพใบงาน...',
+    v2_deleteGroupPage: 'กำลังลบภาพใบงาน...',
+    v2_teacherDeleteGroupPage: 'กำลังลบภาพใบงานเฉพาะหน้า...',
+    v2_teacherDeleteReview: 'กำลังลบผลโหวตดาว...',
+    v2_teacherDeleteSubmission: 'กำลังลบคำตอบนักเรียน...',
+    v2_teacherReopenGroupUpload: 'กำลังปลดล็อกให้กลุ่มแก้ไขภาพ...',
+    v2_teacherFinalizeGroup: 'กำลังยืนยันส่งภาพกลุ่ม...',
+    v2_teacherUpdateGroup: 'กำลังอัปเดตสมาชิกกลุ่ม...',
+    v2_submitPre: 'กำลังบันทึกคำตอบ Precheck + Predict...',
+    v2_submitPost: 'กำลังบันทึกคำตอบ Postcheck + Exit...',
+    v2_submitReview: 'กำลังส่งผลโหวตดาว...',
+    v2_finalizeGroup: 'กำลังยืนยันส่งใบงาน A ทั้ง 2 หน้า...',
+    v2_createSession: 'กำลังสร้างรอบกิจกรรมและชีตใหม่...',
+    v2_importRosterPreview: 'กำลังตรวจสอบรายชื่อนักเรียน...',
+    v2_importRosterCommit: 'กำลังนำเข้าทะเบียนนักเรียน...',
+    v2_exportRound: 'กำลังจัดเตรียมไฟล์ส่งออก...'
+  };
+  return map[action] || 'กำลังเชื่อมต่อระบบ...';
+}
+
+function beginGlobalProgress(label) {
+  const token = { id: Math.random(), label: label || 'กำลังประมวลผล...' };
+  busyTasks.push(token);
+  const bar = $('#globalProgressBar');
+  const fill = $('#globalProgressFill');
+  const pill = $('#globalBusyPill');
+  const txt = $('#globalBusyText');
+  if (bar && fill) {
+    bar.classList.add('active');
+    if (busyTasks.length === 1) {
+      busyPct = 18;
+      fill.style.width = `${busyPct}%`;
+      clearInterval(busyTickTimer);
+      busyTickTimer = setInterval(() => {
+        busyPct = busyPct < 70 ? busyPct + 9 : (busyPct < 92 ? busyPct + 2.5 : 94);
+        const f = $('#globalProgressFill');
+        if (f) f.style.width = `${Math.min(94, busyPct).toFixed(1)}%`;
+      }, 420);
+    }
+  }
+  if (pill && txt) {
+    txt.textContent = busyTasks[busyTasks.length - 1].label;
+    pill.classList.remove('hidden');
+  }
+  return token;
+}
+
+function endGlobalProgress(token) {
+  if (!token) return;
+  busyTasks = busyTasks.filter(t => t.id !== token.id);
+  const bar = $('#globalProgressBar');
+  const fill = $('#globalProgressFill');
+  const pill = $('#globalBusyPill');
+  const txt = $('#globalBusyText');
+  if (busyTasks.length > 0) {
+    if (txt) txt.textContent = busyTasks[busyTasks.length - 1].label;
+    return;
+  }
+  clearInterval(busyTickTimer);
+  busyTickTimer = null;
+  if (fill) fill.style.width = '100%';
+  if (pill) pill.classList.add('hidden');
+  setTimeout(() => {
+    if (busyTasks.length === 0) {
+      const b = $('#globalProgressBar');
+      const f = $('#globalProgressFill');
+      if (b) b.classList.remove('active');
+      if (f) f.style.width = '0%';
+    }
+  }, 240);
+}
+
+/** Clear cached worksheet images for one group/page (e.g. after delete or re-upload). */
+function invalidateGroupImageCache(sessionId, groupId, page = null) {
+  const prefix = `${sessionId || ''}:${String(groupId || '').toUpperCase()}:`;
+  for (const k of Array.from(groupImageCache.keys())) {
+    if (k.startsWith(prefix) && (!page || k.includes(`:p${page}:`))) {
+      groupImageCache.delete(k);
+    }
+  }
+}
+
+/** Render unmistakable bright yellow star count with explicit parenthesized count: ★★★ (ได้ 3 ดาวเหลือง). */
+function renderYellowStarsBadge(totalStars, compact = false) {
+  const n = Math.max(0, Number(totalStars) || 0);
+  if (n <= 0) {
+    return compact
+      ? `<span class="ystar-badge zero"><span class="ystar-empty">☆</span> (0 ดาว)</span>`
+      : `<span class="ystar-badge zero"><span class="ystar-empty">☆☆☆</span> (0 ดาว)</span>`;
+  }
+  const icons = '★'.repeat(Math.min(n, 5)) + (n > 5 ? '+' : '');
+  return compact
+    ? `<span class="ystar-badge lit"><span class="ystar-icons">${icons}</span> (${n} ดาวเหลือง)</span>`
+    : `<span class="ystar-badge lit"><span class="ystar-icons">${icons}</span> (ได้ ${n} ดาวเหลือง)</span>`;
+}
+
+/** Render a sleek inline progress bar for image loading panels. */
+function imgLoadingHtml(text = 'กำลังโหลดภาพใบงานจาก Google Drive...') {
+  return `<div class="img-loading-box"><div class="img-loading-bar"><div class="img-loading-bar-fill"></div></div><span class="muted" style="font-size:0.84rem;font-weight:600">${esc(text)}</span></div>`;
+}
+
+function rpc(action, data = {}, endpoint = 'api', opts = {}) {
   return new Promise((resolve, reject) => {
     if (!HAS_BACKEND) { reject(makeErr('NO_BACKEND')); return; }
     const sent = Date.now();
-    const heavyActions = ['v2_createSession', 'v2_importRosterCommit', 'v2_exportRound', 'v2_recoverFailedSession'];
+    const heavyActions = ['v2_createSession', 'v2_importRosterCommit', 'v2_exportRound', 'v2_recoverFailedSession', 'v2_getGroupImage'];
     const timeoutMs = (endpoint === 'apiUpload' || heavyActions.includes(action)) ? 60000 : 25000;
+    const progressToken = opts?.silent ? null : beginGlobalProgress(opts?.label || mlRpcBusyLabel(action));
+    const finishOk = val => { endGlobalProgress(progressToken); resolve(val); };
+    const finishErr = err => { endGlobalProgress(progressToken); reject(err); };
 
     if (HAS_GAS) {
       let settled = false;
       const timer = setTimeout(() => {
-        if (!settled) { settled = true; reject(makeErr('TIMEOUT')); }
+        if (!settled) { settled = true; finishErr(makeErr('TIMEOUT')); }
       }, timeoutMs);
       const done = () => { settled = true; clearTimeout(timer); };
       const runner = google.script.run
         .withSuccessHandler(res => {
           if (settled) return;
           done();
-          if (!res?.ok) { reject(makeErr(res?.code || 'SERVICE_UNAVAILABLE')); return; }
+          if (!res?.ok) { finishErr(makeErr(res?.code || 'SERVICE_UNAVAILABLE')); return; }
           const srv = res.data?.serverNow ?? res.data?.session?.serverNow;
           if (typeof srv === 'number') serverOffset = srv - (sent + Date.now()) / 2;
-          resolve(res.data);
+          finishOk(res.data);
         })
         .withFailureHandler(() => {
           if (settled) return;
           done();
-          reject(makeErr('SERVICE_UNAVAILABLE'));
+          finishErr(makeErr('SERVICE_UNAVAILABLE'));
         });
       const payload = { action, data, teacherToken };
       if (endpoint === 'apiUpload') runner.apiUpload(payload);
@@ -4184,15 +4465,65 @@ function rpc(action, data = {}, endpoint = 'api') {
         if (!res?.ok) throw makeErr(res?.code || 'SERVICE_UNAVAILABLE');
         const srv = res.data?.serverNow ?? res.data?.session?.serverNow;
         if (typeof srv === 'number') serverOffset = srv - (sent + Date.now()) / 2;
-        resolve(res.data);
+        finishOk(res.data);
       })
       .catch(err => {
         clearTimeout(timer);
-        if (err?.name === 'AbortError') reject(makeErr('TIMEOUT'));
-        else if (err?.code) reject(err);
-        else reject(makeErr('GAS_POST_UNAVAILABLE'));
+        if (err?.name === 'AbortError') finishErr(makeErr('TIMEOUT'));
+        else if (err?.code) finishErr(err);
+        else finishErr(makeErr('GAS_POST_UNAVAILABLE'));
       });
   });
+}
+
+/**
+ * Fetch both Worksheet A pages in 1 round-trip (page='both') with in-memory caching,
+ * backwards-compatible fallback to parallel page=1/page=2, and explicit error tracking.
+ */
+async function fetchGroupTwoPages({ sessionId, groupId, asTeacher = false, studentId = '', claimToken = '', fileIds = null, forceReload = false }) {
+  const sid = sessionId || selectedSessionId || projection?.session?.sessionId || '';
+  const gid = String(groupId || '').toUpperCase();
+  if (!sid || !gid) return { page1: null, page2: null, errors: ['ไม่พบรอบกิจกรรมหรือรหัสกลุ่ม', null] };
+
+  const k1 = `${sid}:${gid}:p1:${fileIds?.[0] || 'latest'}`;
+  const k2 = `${sid}:${gid}:p2:${fileIds?.[1] || 'latest'}`;
+  if (!forceReload && groupImageCache.has(k1) && groupImageCache.has(k2)) {
+    return { page1: groupImageCache.get(k1), page2: groupImageCache.get(k2), errors: [null, null] };
+  }
+
+  const basePayload = asTeacher
+    ? { sessionId: sid, groupId: gid, asTeacher: true }
+    : { sessionId: sid, studentId, claimToken, groupId: gid };
+
+  // Fast path: single round-trip page='both'
+  try {
+    const res = await rpc('v2_getGroupImage', { ...basePayload, page: 'both' }, 'api', { label: `กำลังโหลดภาพใบงาน กลุ่ม ${gid} (2 หน้า)...` });
+    const p1 = res.page1 || null;
+    const p2 = res.page2 || null;
+    const errs = Array.isArray(res.errors) ? res.errors : [null, null];
+    if (p1) groupImageCache.set(`${sid}:${gid}:p1:${res.fileIds?.[0] || fileIds?.[0] || 'latest'}`, p1);
+    if (p2) groupImageCache.set(`${sid}:${gid}:p2:${res.fileIds?.[1] || fileIds?.[1] || 'latest'}`, p2);
+    if (p1 && !fileIds?.[0]) groupImageCache.set(k1, p1);
+    if (p2 && !fileIds?.[1]) groupImageCache.set(k2, p2);
+    return { page1: p1, page2: p2, errors: errs };
+  } catch (batchErr) {
+    // Backwards-compatible fallback if backend deployment predates page='both'
+    if (batchErr?.code !== 'INVALID_REQUEST') {
+      return { page1: null, page2: null, errors: [batchErr.message || 'โหลดภาพไม่สำเร็จ', batchErr.message || 'โหลดภาพไม่สำเร็จ'] };
+    }
+  }
+
+  const out = { page1: null, page2: null, errors: [null, null] };
+  await Promise.all([1, 2].map(async pg => {
+    try {
+      const r = await rpc('v2_getGroupImage', { ...basePayload, page: pg }, 'api', { label: `กำลังโหลดภาพ กลุ่ม ${gid} หน้า ${pg}...` });
+      out['page' + pg] = r.dataUrl || null;
+      if (r.dataUrl) groupImageCache.set(pg === 1 ? k1 : k2, r.dataUrl);
+    } catch (err) {
+      if (err?.code !== 'IMAGE_NOT_FOUND') out.errors[pg - 1] = err.message || 'โหลดภาพไม่สำเร็จ';
+    }
+  }));
+  return out;
 }
 
 /** Auto-retry helper for BUSY lock contention during classroom bursts (preserves exact submissionKey). */
@@ -5551,12 +5882,12 @@ function renderTeacherGroupsTab() {
         ${sh.maxStars > 0 ? `
           <div class="inline-notice aura-banner" style="margin-bottom:14px">
             ${sh.presenterGroupId
-              ? `<strong>👑 ตัวแทนพรีเซนต์ที่ครูเลือกไว้: กลุ่ม ${esc(sh.presenterGroupId)}</strong> ${sh.topGroupIds.length ? `(กลุ่มดาวออร่าสูงสุด ${sh.maxStars} ดาว: ${esc(sh.topGroupIds.join(', '))})` : ''}`
+              ? `<strong>👑 ตัวแทนพรีเซนต์ที่ครูเลือกไว้: กลุ่ม ${esc(sh.presenterGroupId)}</strong> ${sh.topGroupIds.length ? `(กลุ่มดาวออร่าสูงสุด ${renderYellowStarsBadge(sh.maxStars, true)}: ${esc(sh.topGroupIds.join(', '))})` : ''}`
               : sh.isTie
-                ? `<strong>👑 ดาวออร่าสูงสุด (${sh.maxStars} ดาว) เสมอกัน ${sh.topGroupIds.length} กลุ่ม: ${esc(sh.topGroupIds.join(', '))}</strong> — กดปุ่ม “แสดง 2 ใบงานเต็มจอ” บนการ์ดกลุ่ม หรือกด “สุ่มจากกลุ่มดาวสูงสุด” ได้เลย`
-                : `<strong>👑 กลุ่มดาวออร่าสูงสุดตอนนี้: กลุ่ม ${esc(sh.topGroupIds[0])} (${sh.maxStars} ดาว)</strong> — พร้อมกด “แสดง 2 ใบงานเต็มจอ (ซ้าย–ขวา)” เพื่อให้นักเรียนพรีเซนต์ได้ทันที!`}
+                ? `<strong>👑 ดาวออร่าสูงสุด ${renderYellowStarsBadge(sh.maxStars, true)} เสมอกัน ${sh.topGroupIds.length} กลุ่ม: ${esc(sh.topGroupIds.join(', '))}</strong> — กดปุ่ม “แสดง 2 ใบงานเต็มจอ” บนการ์ดกลุ่ม หรือกด “สุ่มจากกลุ่มดาวสูงสุด” ได้เลย`
+                : `<strong>👑 กลุ่มดาวออร่าสูงสุดตอนนี้: กลุ่ม ${esc(sh.topGroupIds[0])} ${renderYellowStarsBadge(sh.maxStars)}</strong> — พร้อมกด “แสดง 2 ใบงานเต็มจอ (ซ้าย–ขวา)” เพื่อให้นักเรียนพรีเซนต์ได้ทันที!`}
           </div>
-        ` : `<div class="inline-notice" style="margin-bottom:14px">คอยกดปุ่ม <strong>“รีเฟรชยอด ${s.groupCount} ทีม”</strong> เพื่อดูความคืบหน้าการอัปโหลดและจำนวนดาวสด · กลุ่มที่ได้ดาวสูงสุด ณ ตอนนั้นจะเปล่ง <strong>แสงออร่าสีทอง 👑</strong> รอบการ์ดอัตโนมัติ (แต่ละกลุ่มกดดาวได้ 1 ครั้ง ห้ามกดซ้ำ)</div>`}
+        ` : `<div class="inline-notice" style="margin-bottom:14px">คอยกดปุ่ม <strong>“รีเฟรชยอด ${s.groupCount} ทีม”</strong> เพื่อดูความคืบหน้าการอัปโหลดและจำนวนดาวเหลืองสด · กลุ่มที่ได้ดาวสูงสุด ณ ตอนนั้นจะเปล่ง <strong>แสงออร่าสีทอง 👑</strong> รอบการ์ดอัตโนมัติ (แต่ละกลุ่มกดดาวได้ 1 ครั้ง ห้ามกดซ้ำ)</div>`}
 
         <div class="team-board-grid">
           ${d.groups.map(g => {
@@ -5572,8 +5903,8 @@ function renderTeacherGroupsTab() {
                   <strong class="team-card-id">${esc(g.groupId)}</strong>
                   ${isChosen ? `<span class="pill open">⭐ พรีเซนต์</span>` : ''}
                 </div>
-                <span class="team-star-pill ${g.receivedStarsTotal > 0 ? 'lit' : ''}">★ ${g.receivedStarsTotal || 0}</span>
               </div>
+              <div class="team-star-row">${renderYellowStarsBadge(g.receivedStarsTotal || 0)}</div>
               <div class="team-card-meta">
                 <span class="pill ${upPillCls}">${esc(upLabel)}</span>
                 <div class="team-page-chips">
@@ -5588,7 +5919,8 @@ function renderTeacherGroupsTab() {
               </div>
               <div class="team-card-actions">
                 ${hasAnyPage
-                  ? `<button type="button" class="button primary team-split-btn" data-present-split="${esc(g.groupId)}">${icon('screen')} แสดง 2 ใบงานเต็มจอ</button>`
+                  ? `<button type="button" class="button primary team-split-btn" data-present-split="${esc(g.groupId)}">${icon('screen')} แสดง 2 ใบงานเต็มจอ</button>
+                     <button type="button" class="button team-preview-btn" data-board-view-img="${esc(g.groupId)}">${icon('eye')} ดู / ซูม / ลบภาพ</button>`
                   : `<span class="team-wait-tag">รออัปโหลดใบงาน A</span>`}
                 ${!s.isArchived ? `<button type="button" class="tiny team-pres-btn" data-set-presenter="${esc(g.groupId)}">${isChosen ? '✓ เลือกพรีเซนต์แล้ว' : '⭐ ตั้งพรีเซนต์'}</button>` : ''}
               </div>
@@ -5630,8 +5962,8 @@ function renderTeacherGroupsTab() {
                   </td>
                   <td>
                     <div>ประเมิน → <strong>${esc(g.targetGroupId || 'ไม่ระบุ')}</strong></div>
-                    <div class="muted" style="font-size:11px">ส่งรีวิว: ${g.givenReviewsCount} · ได้รับ: ${g.receivedReviewsCount} รีวิว (${g.receivedStarsTotal || 0} ดาว)</div>
-                    ${g.receivedReviews.map(r => `<div style="font-size:11px;margin-top:3px">จาก ${esc(r.fromGroupId)}: ${'★'.repeat(r.stars)} "${esc(r.comment)}" ${!s.isArchived ? `<button type="button" class="tiny danger-link" data-delete-review="${esc(r.reviewId)}" style="margin-left:4px">ลบดาว</button>` : ''}</div>`).join('')}
+                    <div style="margin:4px 0">${renderYellowStarsBadge(g.receivedStarsTotal || 0, true)} <span class="muted" style="font-size:11px">· ${g.receivedReviewsCount} รีวิว · ส่งรีวิว: ${g.givenReviewsCount}</span></div>
+                    ${g.receivedReviews.map(r => `<div style="font-size:11px;margin-top:3px">จาก ${esc(r.fromGroupId)}: <span class="ystar-inline">${'★'.repeat(r.stars)}</span> (${r.stars} ดาวเหลือง) "${esc(r.comment)}" ${!s.isArchived ? `<button type="button" class="tiny danger-link" data-delete-review="${esc(r.reviewId)}" style="margin-left:4px">ลบดาว</button>` : ''}</div>`).join('')}
                   </td>
                   <td>
                     <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-start">
@@ -5795,11 +6127,52 @@ function renderTeacherRosterTab() {
   `;
 }
 
+function buildProjectionFallbackFromDashboard() {
+  if (!dashboard) return null;
+  const s = dashboard.session;
+  const sh = dashboard.starHighlights || {};
+  const groupSummary = (dashboard.groups || []).map(g => ({
+    groupId: g.groupId,
+    memberCount: (g.memberIds || []).length,
+    targetGroupId: g.targetGroupId,
+    registrationStatus: g.registrationStatus,
+    uploadStatus: g.uploadStatus,
+    hasPage1: Boolean(g.pagesUploaded?.[0]),
+    hasPage2: Boolean(g.pagesUploaded?.[1]),
+    givenReviewsCount: g.givenReviewsCount || 0,
+    receivedReviewsCount: g.receivedReviewsCount || 0,
+    receivedStarsTotal: g.receivedStarsTotal || 0
+  }));
+  const selId = projectorSplitGroupId || s.projectorGroupId || '';
+  const selectedGroup = selId ? (groupSummary.find(g => g.groupId === selId) || null) : null;
+  return {
+    session: { ...s, projectorMode: projectorSplitFull ? 'GROUP' : (s.projectorMode || 'GROUP'), projectorMaskHeader: s.projectorMaskHeader !== false },
+    counts: {
+      confirmedCount: dashboard.counts?.confirmedCount || 0,
+      preSubmittedCount: (dashboard.counts?.preDigitalCount || 0) + (dashboard.counts?.prePaperCount || 0),
+      postSubmittedCount: (dashboard.counts?.postDigitalCount || 0) + (dashboard.counts?.postPaperCount || 0),
+      groupsRegisteredCount: dashboard.counts?.groupsRegistered || 0,
+      groupsUploadedCount: dashboard.counts?.groupsFinalized || 0,
+      groupCount: groupSummary.length,
+      reviewsSubmittedCount: dashboard.counts?.reviewsSubmitted || 0
+    },
+    predictSpecPublic: s.predictSpec || null,
+    predictExpectedPosCm: null,
+    predictSolutionSteps: [],
+    predictHistogram: null,
+    preDistribution: null,
+    postDistribution: null,
+    starHighlights: sh,
+    groupSummary,
+    selectedGroup
+  };
+}
+
 function renderProjectorView() {
-  if (!projection) return '<div class="loading"><span class="spinner"></span><p>กำลังเปิดหน้าจอฉายแบบปิดบังข้อมูลส่วนบุคคล...</p></div>';
-  const p = projection;
+  const p = projection || buildProjectionFallbackFromDashboard();
+  if (!p) return `<div class="loading">${imgLoadingHtml('กำลังเปิดหน้าจอฉายแบบปิดบังข้อมูลส่วนบุคคล...')}</div>`;
   const s = p.session;
-  const mode = s.projectorMode || 'STATUS';
+  const mode = (projectorSplitFull && projectorSplitGroupId) ? 'GROUP' : (s.projectorMode || 'STATUS');
   const darkProj = mlIsDark();
   const simInfo = p.predictSpecPublic ? computeBeamSim(p.predictSpecPublic, simRightPosCm) : null;
 
@@ -5876,7 +6249,8 @@ function renderProjectorView() {
       </div>
     ` : `<p class="subline">${mode === 'PRE_DIST' ? 'รอปิดรับ Precheck ก่อนจึงจะแสดงภาพรวม' : 'การฉายสรุป Postcheck ปิดอยู่ตามค่าเริ่มต้น (ไม่ประกาศคะแนนในคาบ)'}</p>`;
   } else if (mode === 'GROUP') {
-    const sel = p.selectedGroup;
+    const targetGid = projectorSplitGroupId || p.selectedGroup?.groupId || '';
+    const sel = (targetGid && p.groupSummary.find(g => g.groupId === targetGid)) || p.selectedGroup || null;
     const sh = p.starHighlights || {};
     const tState = mlTimerState(s, serverNow);
     const showMiniClock = ML_SOFT_TIMED_PHASES.includes(s.phase) && tState.visible;
@@ -5888,6 +6262,29 @@ function renderProjectorView() {
       EMPTY: 'รอส่งภาพ'
     };
     const selIsTop = Boolean(sel && sh.maxStars > 0 && sel.receivedStarsTotal === sh.maxStars && sel.receivedReviewsCount > 0);
+    const imgMatchesSel = Boolean(sel && projectorImages.groupId === sel.groupId);
+    const renderPaneContent = (pg, isFull) => {
+      const imgUrl = imgMatchesSel ? projectorImages['page' + pg] : null;
+      const errMsg = imgMatchesSel ? projectorImages.errors?.[pg - 1] : null;
+      const isLoading = Boolean(projectorImages.loading && (!imgMatchesSel || !imgUrl));
+      if (imgUrl) {
+        return isFull
+          ? `<div class="ws-pane-img-wrap">
+              <img src="${imgUrl}" alt="ใบงาน A กลุ่ม ${esc(sel.groupId)} หน้า ${pg}" data-proj-zoom-page="${pg}" title="แตะเพื่อซูมขยาย">
+              ${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}
+            </div>`
+          : `<img src="${imgUrl}" alt="ผลงานกลุ่ม ${esc(sel.groupId)} หน้า ${pg}" data-proj-zoom-page="${pg}" title="แตะเพื่อซูมขยาย" style="cursor:zoom-in">${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}`;
+      }
+      if (isLoading) return imgLoadingHtml(`กำลังโหลดใบงาน กลุ่ม ${sel.groupId} หน้า ${pg}...`);
+      if (errMsg) {
+        return `<div class="img-error-box"><strong>โหลดภาพหน้า ${pg} ไม่สำเร็จ</strong><p class="muted" style="font-size:0.82rem;margin:4px 0 10px">${esc(errMsg)}</p><button type="button" class="button primary" data-action="retryProjectorImages">${icon('refresh')} กดลองโหลดภาพอีกครั้ง</button></div>`;
+      }
+      const hasUploaded = pg === 1 ? sel.hasPage1 : sel.hasPage2;
+      if (hasUploaded) {
+        return `<div class="img-error-box"><p class="muted" style="margin-bottom:10px">ยังไม่ได้โหลดภาพหน้า ${pg}</p><button type="button" class="button primary" data-action="retryProjectorImages">${icon('eye')} โหลดภาพหน้า ${pg}</button></div>`;
+      }
+      return `<div class="muted" style="font-size:0.95rem">กลุ่ม ${esc(sel.groupId)} ยังไม่มีภาพหน้า ${pg}</div>`;
+    };
     stageHtml = `
       <div class="proj-board-header">
         <div>
@@ -5920,8 +6317,8 @@ function renderProjectorView() {
                 <strong class="team-card-id">${esc(g.groupId)}</strong>
                 ${isPres ? `<span class="pill open">⭐ พรีเซนต์</span>` : ''}
               </div>
-              <span class="team-star-pill ${g.receivedStarsTotal > 0 ? 'lit' : ''}">★ ${g.receivedStarsTotal || 0} ดาว</span>
             </div>
+            <div class="team-star-row">${renderYellowStarsBadge(g.receivedStarsTotal || 0)}</div>
             <div class="team-card-meta">
               <span class="pill ${upPillCls}">${esc(uploadShortMap[g.uploadStatus] || g.uploadStatus)}</span>
               <span class="team-pages-pill">หน้า 1: ${g.hasPage1 ? '✓' : '—'} · หน้า 2: ${g.hasPage2 ? '✓' : '—'}</span>
@@ -5942,7 +6339,10 @@ function renderProjectorView() {
 
       ${sel ? `
         <div class="proj-selected-head">
-          <h2 class="proj-accent-title" style="margin:0">ผลงานใบงาน A · กลุ่ม ${esc(sel.groupId)} ${selIsTop ? '👑' : ''} ${sel.receivedStarsTotal ? `(★ ${sel.receivedStarsTotal} ดาว · ${sel.receivedReviewsCount} ข้อเสนอแนะ)` : `(ได้รับ ${sel.receivedReviewsCount} ข้อเสนอแนะ)`} · ปิดบังชื่อสมาชิก</h2>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <h2 class="proj-accent-title" style="margin:0">ผลงานใบงาน A · กลุ่ม ${esc(sel.groupId)} ${selIsTop ? '👑' : ''}</h2>
+            ${renderYellowStarsBadge(sel.receivedStarsTotal || 0)}
+          </div>
           <button class="button primary" data-action="toggleSplitFullscreen">${icon('screen')} ขยาย 2 ใบงานเต็มจอ (ซ้าย–ขวา)</button>
         </div>
         <div class="projection-group-grid">
@@ -5950,14 +6350,12 @@ function renderProjectorView() {
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
               <strong class="proj-group-slot-title">ใบงาน A · หน้า ${pg}</strong>
               <div style="display:flex;gap:8px;align-items:center">
-                ${projectorImages['page' + pg] ? `<button type="button" class="tiny" data-proj-zoom-page="${pg}">🔍 ซูมหน้า ${pg}</button>` : ''}
-                ${!s.isArchived && projectorImages['page' + pg] ? `<button type="button" class="tiny danger-link" data-quick-delete-group="${esc(sel.groupId)}" data-quick-delete-page="${pg}">ลบหน้า ${pg}</button>` : ''}
+                ${imgMatchesSel && projectorImages['page' + pg] ? `<button type="button" class="tiny" data-proj-zoom-page="${pg}">🔍 ซูมหน้า ${pg}</button>` : ''}
+                ${!s.isArchived && imgMatchesSel && projectorImages['page' + pg] ? `<button type="button" class="tiny danger-link" data-quick-delete-group="${esc(sel.groupId)}" data-quick-delete-page="${pg}">ลบหน้า ${pg}</button>` : ''}
               </div>
             </div>
             <div class="upload-preview-wrap proj-group-preview" style="min-height:240px">
-              ${projectorImages['page' + pg]
-                ? `<img src="${projectorImages['page' + pg]}" alt="ผลงานกลุ่ม ${esc(sel.groupId)} หน้า ${pg}" data-proj-zoom-page="${pg}" title="แตะเพื่อซูมขยาย" style="cursor:zoom-in">${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}`
-                : `<span class="muted">${projectorImages.loading ? 'กำลังโหลดภาพใบงาน...' : 'ยังไม่มีภาพสำหรับหน้านี้'}</span>`}
+              ${renderPaneContent(pg, false)}
             </div>
           </div>`).join('')}
         </div>
@@ -5967,12 +6365,13 @@ function renderProjectorView() {
         <div class="ws-fullscreen-overlay" id="wsFullscreenOverlay">
           <div class="ws-fs-bar">
             <div class="ws-fs-title">
-              <span class="pill ${selIsTop ? 'warn' : 'open'}" style="font-size:0.95rem;padding:6px 14px">${selIsTop ? '👑 ' : ''}กลุ่ม ${esc(sel.groupId)} · ★ ${sel.receivedStarsTotal || 0} ดาว</span>
+              <span class="pill ${selIsTop ? 'warn' : 'open'}" style="font-size:0.95rem;padding:6px 14px">${selIsTop ? '👑 ' : ''}กลุ่ม ${esc(sel.groupId)}</span>
+              ${renderYellowStarsBadge(sel.receivedStarsTotal || 0)}
               <div class="ws-fs-switcher">
                 ${p.groupSummary.map(g => {
                   const gTop = sh.maxStars > 0 && g.receivedStarsTotal === sh.maxStars && g.receivedReviewsCount > 0;
                   const gReady = Boolean(g.hasPage1 || g.hasPage2);
-                  return `<button type="button" class="ws-switch-chip ${sel.groupId === g.groupId ? 'active' : ''} ${gTop ? 'aura-chip' : ''}" data-split-switch-group="${esc(g.groupId)}" ${!gReady ? 'disabled' : ''}>${gTop ? '👑' : ''}${esc(g.groupId)}${g.receivedStarsTotal ? ` ★${g.receivedStarsTotal}` : ''}</button>`;
+                  return `<button type="button" class="ws-switch-chip ${sel.groupId === g.groupId ? 'active' : ''} ${gTop ? 'aura-chip' : ''}" data-split-switch-group="${esc(g.groupId)}" ${!gReady ? 'disabled' : ''}>${gTop ? '👑' : ''}${esc(g.groupId)}${g.receivedStarsTotal ? ` <span class="ystar-chip-stars">★</span>(${g.receivedStarsTotal})` : ''}</button>`;
                 }).join('')}
               </div>
             </div>
@@ -5989,17 +6388,12 @@ function renderProjectorView() {
                 <div class="ws-pane-head">
                   <strong>ใบงาน A · หน้า ${pg} (${pg === 1 ? 'ด้านซ้าย' : 'ด้านขวา'})</strong>
                   <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-                    ${projectorImages['page' + pg] ? `<button type="button" class="button" data-proj-zoom-page="${pg}" style="min-height:34px;padding:4px 12px;font-size:0.82rem">🔍 ซูมหน้า ${pg}</button>` : ''}
-                    ${!s.isArchived && projectorImages['page' + pg] ? `<button type="button" class="button danger" data-quick-delete-group="${esc(sel.groupId)}" data-quick-delete-page="${pg}" style="min-height:34px;padding:4px 10px;font-size:0.8rem">${icon('trash')} ลบหน้า ${pg}</button>` : ''}
+                    ${imgMatchesSel && projectorImages['page' + pg] ? `<button type="button" class="button" data-proj-zoom-page="${pg}" style="min-height:34px;padding:4px 12px;font-size:0.82rem">🔍 ซูมหน้า ${pg}</button>` : ''}
+                    ${!s.isArchived && imgMatchesSel && projectorImages['page' + pg] ? `<button type="button" class="button danger" data-quick-delete-group="${esc(sel.groupId)}" data-quick-delete-page="${pg}" style="min-height:34px;padding:4px 10px;font-size:0.8rem">${icon('trash')} ลบหน้า ${pg}</button>` : ''}
                   </div>
                 </div>
                 <div class="ws-pane-body">
-                  ${projectorImages['page' + pg]
-                    ? `<div class="ws-pane-img-wrap">
-                        <img src="${projectorImages['page' + pg]}" alt="ใบงาน A กลุ่ม ${esc(sel.groupId)} หน้า ${pg}" data-proj-zoom-page="${pg}" title="แตะเพื่อซูมขยาย">
-                        ${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}
-                      </div>`
-                    : `<div class="muted" style="font-size:1rem">${projectorImages.loading ? 'กำลังโหลดภาพใบงาน...' : `กลุ่ม ${esc(sel.groupId)} ยังไม่มีภาพหน้า ${pg}`}</div>`}
+                  ${renderPaneContent(pg, true)}
                 </div>
               </section>
             `).join('')}
@@ -6768,7 +7162,7 @@ async function openCreateSessionModal() {
       simRightPosCm = created.predictSpec?.expectedPosCm || 70;
       dismiss();
       notify(`สร้างรอบ ${created.tabName} (${created.room}) เรียบร้อยแล้ว`);
-      await refresh(true);
+      await refresh(true, { refreshSessions: true });
     } catch (err) {
       notify(err.message, true);
       b.disabled = false;
@@ -6776,65 +7170,114 @@ async function openCreateSessionModal() {
   };
 }
 
-async function loadProjectorGroupImages(groupId) {
-  if (!projection || !groupId) return;
-  projectorImages = { groupId, page1: null, page2: null, loading: true };
+async function loadProjectorGroupImages(groupId, forceReload = false) {
+  const sid = selectedSessionId || projection?.session?.sessionId || dashboard?.session?.sessionId || '';
+  if (!sid || !groupId) return;
+  const gid = String(groupId).toUpperCase();
+  const dashGrp = dashboard?.groups?.find(g => g.groupId === gid);
+  const fileIds = dashGrp?.pageMeta?.map(m => m?.fileId || null) || null;
+  if (forceReload) invalidateGroupImageCache(sid, gid);
+  projectorImages = { groupId: gid, page1: null, page2: null, loading: true, errors: [null, null] };
   render();
-  await Promise.all([1, 2].map(async page => {
-    try {
-      const res = await rpc('v2_getGroupImage', { sessionId: projection.session.sessionId, groupId, page, asTeacher: true });
-      if (projectorImages.groupId === groupId) projectorImages['page' + page] = res.dataUrl;
-    } catch {}
-  }));
-  if (projectorImages.groupId === groupId) projectorImages.loading = false;
-  render();
+  const res = await fetchGroupTwoPages({ sessionId: sid, groupId: gid, asTeacher: true, fileIds, forceReload });
+  if (projectorImages.groupId === gid) {
+    projectorImages = {
+      groupId: gid,
+      page1: res.page1,
+      page2: res.page2,
+      loading: false,
+      errors: res.errors || [null, null]
+    };
+    render();
+  }
 }
 
-async function openTeacherGroupImageModal(gid) {
-  modal('ภาพใบงาน A · กลุ่ม ' + esc(gid), '<div class="loading"><span class="spinner"></span><p>กำลังโหลดภาพส่วนตัว...</p></div>');
-  const urls = [null, null];
-  for (const pg of [1, 2]) {
-    try {
-      const res = await rpc('v2_getGroupImage', { sessionId: selectedSessionId, groupId: gid, page: pg, asTeacher: true });
-      urls[pg - 1] = res.dataUrl;
-    } catch {}
+async function openSplitFullscreenForGroup(gid, setPresenter = false) {
+  if (!selectedSessionId || !gid) return;
+  const cleanGid = String(gid).toUpperCase();
+  projectorSplitFull = true;
+  projectorSplitGroupId = cleanGid;
+  projectorClockFull = false;
+  wsZoomState = null;
+  view = 'projector';
+  location.hash = 'projector';
+  render();
+
+  const patch = { sessionId: selectedSessionId, projectorMode: 'GROUP', projectorGroupId: cleanGid, projectorMaskHeader: true };
+  if (setPresenter) patch.presenterGroupId = cleanGid;
+  try {
+    await Promise.all([
+      loadProjectorGroupImages(cleanGid),
+      rpc('v2_updateConfig', patch).then(() => refresh(true))
+    ]);
+    schedulePoll();
+  } catch (err) {
+    notify(err.message, true);
   }
+}
+
+async function openTeacherGroupImageModal(gid, forceReload = false) {
+  const cleanGid = String(gid).toUpperCase();
+  const sid = selectedSessionId || dashboard?.session?.sessionId || '';
+  const grp = dashboard?.groups?.find(g => g.groupId === cleanGid);
+  const fileIds = grp?.pageMeta?.map(m => m?.fileId || null) || null;
+  if (forceReload) invalidateGroupImageCache(sid, cleanGid);
+  modal('ภาพใบงาน A · กลุ่ม ' + esc(cleanGid), imgLoadingHtml(`กำลังโหลดภาพใบงาน กลุ่ม ${cleanGid} (หน้า 1 และ 2) จาก Google Drive...`));
+  const res = await fetchGroupTwoPages({ sessionId: sid, groupId: cleanGid, asTeacher: true, fileIds, forceReload });
+  const urls = [res.page1, res.page2];
+  const errs = res.errors || [null, null];
+  teacherModalImages = { groupId: cleanGid, urls, errors: errs };
+
   const s = dashboard?.session;
-  const grp = dashboard?.groups?.find(g => g.groupId === gid);
-  const canTeacherManage = Boolean(s && !s.isArchived && grp);
-  const isLocked = Boolean(grp && (grp.uploadStatus === 'FINALIZED' || grp.uploadStatus === 'PAPER_FALLBACK'));
+  const freshGrp = dashboard?.groups?.find(g => g.groupId === cleanGid) || grp;
+  const canTeacherManage = Boolean(s && !s.isArchived && freshGrp);
+  const isLocked = Boolean(freshGrp && (freshGrp.uploadStatus === 'FINALIZED' || freshGrp.uploadStatus === 'PAPER_FALLBACK'));
+  const hasAny = Boolean(urls[0] || urls[1]);
   const bothReady = Boolean(urls[0] && urls[1]);
 
   let noticeHtml = '';
   if (canTeacherManage) {
-    noticeHtml = `<div class="inline-notice ${isLocked ? '' : 'warning'}" style="margin-bottom:12px">ครูสามารถกด <strong>ลบภาพหน้า 1 หรือหน้า 2 ได้ทันที</strong> (ระบบจะลบเฉพาะรูปนั้นและปลดล็อกให้นักเรียนถ่ายส่งใหม่เฉพาะหน้านั้นโดยอัตโนมัติ โดยภาพอีกหน้ายังอยู่ครบ) หรือครูสามารถเปลี่ยนภาพแทนได้ทันที</div>`;
+    noticeHtml = `<div class="inline-notice ${isLocked ? '' : 'warning'}" style="margin-bottom:12px">แตะที่ภาพหรือกด <strong>🔍 ซูม</strong> เพื่อขยาย 100%–250% · หรือกดปุ่ม <strong>แสดง 2 ใบงานเต็มจอ (ซ้าย–ขวา)</strong> ด้านล่าง · ครูสามารถกด <strong>ลบภาพหน้า 1 หรือหน้า 2 ได้ทันที</strong> เพื่อให้นักเรียนส่งใหม่เฉพาะหน้านั้น</div>`;
   }
 
   const slotsHtml = `<div class="upload-grid">${urls.map((u, i) => {
     const pg = i + 1;
+    const err = errs[i];
     return `<div class="upload-slot ${u ? 'uploaded' : ''}">
-      <div style="display:flex;justify-content:space-between;align-items:center">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
         <strong>หน้า ${pg}</strong>
-        <span class="pill ${u ? 'done' : 'locked'}">${u ? 'มีภาพ' : 'ไม่มีภาพ'}</span>
+        <div style="display:flex;gap:6px;align-items:center">
+          ${u ? `<button type="button" class="tiny" data-teacher-modal-zoom="${pg}">🔍 ซูมหน้า ${pg}</button>` : ''}
+          <span class="pill ${u ? 'done' : err ? 'warn' : 'locked'}">${u ? 'มีภาพ' : err ? 'โหลดไม่สำเร็จ' : 'ไม่มีภาพ'}</span>
+        </div>
       </div>
-      <div class="upload-preview-wrap">${u ? `<img src="${u}" alt="ใบงานหน้า ${pg}">` : '<span class="muted">ไม่มีภาพ</span>'}</div>
+      <div class="upload-preview-wrap">
+        ${u
+          ? `<img src="${u}" alt="ใบงานหน้า ${pg}" data-teacher-modal-zoom="${pg}" title="แตะเพื่อซูมขยาย" style="cursor:zoom-in">`
+          : err
+            ? `<div class="img-error-box"><strong style="font-size:0.85rem">โหลดภาพหน้า ${pg} ไม่สำเร็จ</strong><p class="muted" style="font-size:0.78rem;margin:4px 0 8px">${esc(err)}</p><button type="button" class="button" data-retry-teacher-modal="${esc(cleanGid)}">${icon('refresh')} ลองโหลดใหม่</button></div>`
+            : '<span class="muted">ไม่มีภาพ</span>'}
+      </div>
       ${canTeacherManage ? `
         <div class="upload-actions-row">
-          <label class="button" style="cursor:pointer">${icon('camera')} เปลี่ยนภาพหน้า ${pg} (ครู)<input type="file" accept="image/*" data-teacher-upload-group="${esc(gid)}" data-teacher-upload-page="${pg}" style="display:none"></label>
-          ${u ? `<button type="button" class="button danger" data-teacher-delete-group="${esc(gid)}" data-teacher-delete-page="${pg}">${icon('trash')} ลบภาพหน้า ${pg}</button>` : ''}
+          <label class="button" style="cursor:pointer">${icon('camera')} เปลี่ยนภาพหน้า ${pg} (ครู)<input type="file" accept="image/*" data-teacher-upload-group="${esc(cleanGid)}" data-teacher-upload-page="${pg}" style="display:none"></label>
+          ${u ? `<button type="button" class="button danger" data-teacher-delete-group="${esc(cleanGid)}" data-teacher-delete-page="${pg}">${icon('trash')} ลบภาพหน้า ${pg}</button>` : ''}
         </div>
       ` : ''}
     </div>`;
   }).join('')}</div>`;
 
   let footerButtons = btn('ปิด', 'dismiss');
+  if (hasAny) {
+    footerButtons = `<button class="button primary" data-modal-open-split="${esc(cleanGid)}">${icon('screen')} แสดง 2 ใบงานเต็มจอ (ซ้าย–ขวา)</button>${footerButtons}`;
+  }
   if (canTeacherManage && isLocked) {
-    footerButtons = `<button class="button primary" data-teacher-reopen-modal="${esc(gid)}">${icon('unlock')} ปลดล็อกให้แก้ไขภาพ</button>${footerButtons}`;
+    footerButtons = `<button class="button" data-teacher-reopen-modal="${esc(cleanGid)}">${icon('unlock')} ปลดล็อกให้แก้ไขภาพ</button>${footerButtons}`;
   } else if (canTeacherManage && !isLocked && bothReady) {
-    footerButtons = `<button class="button primary" data-teacher-finalize-modal="${esc(gid)}">${icon('check')} ยืนยันส่ง (ล็อกภาพ)</button>${footerButtons}`;
+    footerButtons = `<button class="button lime" data-teacher-finalize-modal="${esc(cleanGid)}">${icon('check')} ยืนยันส่ง (ล็อกภาพ)</button>${footerButtons}`;
   }
 
-  modal('ภาพใบงาน A · กลุ่ม ' + esc(gid), noticeHtml + slotsHtml, footerButtons);
+  modal('ภาพใบงาน A · กลุ่ม ' + esc(cleanGid), noticeHtml + slotsHtml, footerButtons);
 }
 
 function openLessonMapModal() {
@@ -6936,103 +7379,129 @@ function openTeacherEditGroupModal(gid) {
   };
 }
 
-async function refresh(force = false) {
-  if (polling) { if (force) refreshQueued = true; return; }
+async function refresh(force = false, opts = {}) {
+  if (polling) {
+    if (!force) return;
+    refreshQueued = true;
+    if (activeRefreshPromise) {
+      try { await activeRefreshPromise; } catch {}
+    }
+    if (!polling) return refresh(true, opts);
+    return;
+  }
   polling = true;
-  try {
-    if (view === 'teacher') {
-      sessionsMeta = await rpc('v2_listSessions');
-      if (!selectedSessionId && sessionsMeta.activeSessionId) selectedSessionId = sessionsMeta.activeSessionId;
-      else if (!selectedSessionId && sessionsMeta.sessions.length) selectedSessionId = sessionsMeta.sessions[0].sessionId;
-      if (selectedSessionId) {
-        dashboard = await rpc('v2_dashboard', { sessionId: selectedSessionId });
-        const pKey = `${dashboard.session.sessionId}:${dashboard.session.phase}`;
-        if (!dashboard.session.isArchived && pKey !== lastSyncedPhaseKey) {
-          lastSyncedPhaseKey = pKey;
-          const recTab = ML_TEACHING_GUIDE[dashboard.session.phase]?.tab;
-          if (recTab && teacherTab !== 'roster') teacherTab = recTab;
+  const silentOpt = { silent: !force };
+  activeRefreshPromise = (async () => {
+    try {
+      if (view === 'teacher') {
+        const needSessions = Boolean(opts.refreshSessions || !sessionsMeta || !selectedSessionId || teacherTab === 'roster');
+        if (needSessions && selectedSessionId) {
+          const [metaRes, dashRes] = await Promise.all([
+            rpc('v2_listSessions', {}, 'api', silentOpt),
+            rpc('v2_dashboard', { sessionId: selectedSessionId }, 'api', silentOpt)
+          ]);
+          sessionsMeta = metaRes;
+          dashboard = dashRes;
+        } else if (needSessions) {
+          sessionsMeta = await rpc('v2_listSessions', {}, 'api', silentOpt);
+          if (!selectedSessionId && sessionsMeta.activeSessionId) selectedSessionId = sessionsMeta.activeSessionId;
+          else if (!selectedSessionId && sessionsMeta.sessions.length) selectedSessionId = sessionsMeta.sessions[0].sessionId;
+          dashboard = selectedSessionId ? await rpc('v2_dashboard', { sessionId: selectedSessionId }, 'api', silentOpt) : null;
+        } else if (selectedSessionId) {
+          dashboard = await rpc('v2_dashboard', { sessionId: selectedSessionId }, 'api', silentOpt);
+        } else {
+          dashboard = null;
         }
-        if (force && dashboard.session?.predictSpec?.expectedPosCm) {
-          simRightPosCm = dashboard.session.predictSpec.expectedPosCm;
-        }
-      } else {
-        dashboard = null;
-      }
-      online = true;
-      render();
-    } else if (view === 'projector') {
-      projection = await rpc('v2_projection', { sessionId: selectedSessionId });
-      if (force && projection.predictExpectedPosCm != null) {
-        simRightPosCm = projection.predictExpectedPosCm;
-      }
-      online = true;
-      render();
-      if (projection.session.projectorMode === 'GROUP' && projection.selectedGroup?.groupId && projectorImages.groupId !== projection.selectedGroup.groupId) {
-        loadProjectorGroupImages(projection.selectedGroup.groupId);
-      }
-    } else {
-      roomsData = await rpc('v2_roomsStatus');
-      online = true;
-      const active = activeSessionForRoom(selectedRoom);
-      if (active) {
-        const saved = loadClaimForSession(active.sessionId);
-        if (saved && (!studentClaim || studentClaim.sessionId !== active.sessionId)) {
-          studentClaim = saved;
-          loadDrafts();
-        }
-      }
-      if (studentClaim && active && studentClaim.sessionId === active.sessionId && ['room', 'pre', 'group', 'post'].includes(view)) {
-        try {
-          studentSnap = await rpc('v2_studentSnapshot', {
-            sessionId: studentClaim.sessionId,
-            studentId: studentClaim.studentId,
-            claimToken: studentClaim.claimToken
-          });
-          syncGroupPreviewCache(studentSnap?.group?.myGroup);
-        } catch (err) {
-          if (['CLAIM_INVALID', 'CLAIM_EXPIRED', 'SESSION_CHANGED'].includes(err.code)) {
-            mlStoreDel(mlClaimKey(studentClaim.sessionId));
-            studentClaim = null;
-            studentSnap = null;
-            notify(err.message, true);
-            view = 'room';
-          } else {
-            throw err;
+        if (dashboard) {
+          const pKey = `${dashboard.session.sessionId}:${dashboard.session.phase}`;
+          if (!dashboard.session.isArchived && pKey !== lastSyncedPhaseKey) {
+            lastSyncedPhaseKey = pKey;
+            const recTab = ML_TEACHING_GUIDE[dashboard.session.phase]?.tab;
+            if (recTab && teacherTab !== 'roster') teacherTab = recTab;
+          }
+          if (force && dashboard.session?.predictSpec?.expectedPosCm) {
+            simRightPosCm = dashboard.session.predictSpec.expectedPosCm;
           }
         }
-      }
-      // Avoid disruptive re-renders while student is typing inside quiz/group forms!
-      const stamp = JSON.stringify([
-        view, selectedRoom, roomsData?.activeSession?.sessionId, roomsData?.activeSession?.phase, roomsData?.activeSession?.phaseDeadline, roomsData?.activeSession?.timerPausedRemainingMs,
-        studentSnap?.session?.phase, studentSnap?.session?.phaseDeadline, studentSnap?.session?.timerPausedRemainingMs, studentSnap?.preReceipt?.receipt, studentSnap?.postReceipt?.receipt,
-        studentSnap?.preQuiz?.predictUnlocked, studentSnap?.group?.myGroup?.uploadStatus,
-        studentSnap?.group?.myGroup?.pagesUploaded, studentSnap?.group?.myGroup?.pageMeta?.map(m => m?.fileId || ''),
-        studentSnap?.group?.myGroup?.canEditUpload, studentSnap?.group?.myGroup?.teacherDeletedPage, studentSnap?.group?.assignedPeer?.uploadStatus,
-        studentSnap?.group?.assignedPeer?.updatedAt, studentSnap?.group?.mySubmittedReviews?.length,
-        studentSnap?.group?.optionalExtraReviews, studentSnap?.group?.receivedFeedback?.length
-      ]);
-      if (force || stamp !== lastRenderedStamp) {
-        lastRenderedStamp = stamp;
+        online = true;
         render();
+      } else if (view === 'projector') {
+        projection = await rpc('v2_projection', { sessionId: selectedSessionId }, 'api', silentOpt);
+        if (force && projection.predictExpectedPosCm != null) {
+          simRightPosCm = projection.predictExpectedPosCm;
+        }
+        online = true;
+        render();
+        const targetGid = projectorSplitGroupId || projection.selectedGroup?.groupId || '';
+        if (projection.session.projectorMode === 'GROUP' && targetGid && projectorImages.groupId !== targetGid && !projectorImages.loading) {
+          loadProjectorGroupImages(targetGid);
+        }
+      } else {
+        roomsData = await rpc('v2_roomsStatus', {}, 'api', silentOpt);
+        online = true;
+        const active = activeSessionForRoom(selectedRoom);
+        if (active) {
+          const saved = loadClaimForSession(active.sessionId);
+          if (saved && (!studentClaim || studentClaim.sessionId !== active.sessionId)) {
+            studentClaim = saved;
+            loadDrafts();
+          }
+        }
+        if (studentClaim && active && studentClaim.sessionId === active.sessionId && ['room', 'pre', 'group', 'post'].includes(view)) {
+          try {
+            studentSnap = await rpc('v2_studentSnapshot', {
+              sessionId: studentClaim.sessionId,
+              studentId: studentClaim.studentId,
+              claimToken: studentClaim.claimToken
+            }, 'api', silentOpt);
+            syncGroupPreviewCache(studentSnap?.group?.myGroup);
+          } catch (err) {
+            if (['CLAIM_INVALID', 'CLAIM_EXPIRED', 'SESSION_CHANGED'].includes(err.code)) {
+              mlStoreDel(mlClaimKey(studentClaim.sessionId));
+              studentClaim = null;
+              studentSnap = null;
+              notify(err.message, true);
+              view = 'room';
+            } else {
+              throw err;
+            }
+          }
+        }
+        // Avoid disruptive re-renders while student is typing inside quiz/group forms!
+        const stamp = JSON.stringify([
+          view, selectedRoom, roomsData?.activeSession?.sessionId, roomsData?.activeSession?.phase, roomsData?.activeSession?.phaseDeadline, roomsData?.activeSession?.timerPausedRemainingMs,
+          studentSnap?.session?.phase, studentSnap?.session?.phaseDeadline, studentSnap?.session?.timerPausedRemainingMs, studentSnap?.preReceipt?.receipt, studentSnap?.postReceipt?.receipt,
+          studentSnap?.preQuiz?.predictUnlocked, studentSnap?.group?.myGroup?.uploadStatus,
+          studentSnap?.group?.myGroup?.pagesUploaded, studentSnap?.group?.myGroup?.pageMeta?.map(m => m?.fileId || ''),
+          studentSnap?.group?.myGroup?.canEditUpload, studentSnap?.group?.myGroup?.teacherDeletedPage, studentSnap?.group?.assignedPeer?.uploadStatus,
+          studentSnap?.group?.assignedPeer?.updatedAt, studentSnap?.group?.mySubmittedReviews?.length,
+          studentSnap?.group?.optionalExtraReviews, studentSnap?.group?.receivedFeedback?.length
+        ]);
+        if (force || stamp !== lastRenderedStamp) {
+          lastRenderedStamp = stamp;
+          render();
+        }
       }
+    } catch (err) {
+      online = false;
+      if (err.code === 'TEACHER_EXPIRED' && (view === 'teacher' || view === 'projector')) {
+        teacherToken = '';
+        try { sessionStorage.removeItem('ml-v2-teacher-token'); } catch {}
+        view = 'rooms';
+        dashboard = null;
+        projection = null;
+        render();
+        openTeacherLogin();
+      } else if (force) {
+        notify(err.message, true);
+      }
+    } finally {
+      polling = false;
+      activeRefreshPromise = null;
+      if (refreshQueued) { refreshQueued = false; refresh(true); }
     }
-  } catch (err) {
-    online = false;
-    if (err.code === 'TEACHER_EXPIRED' && (view === 'teacher' || view === 'projector')) {
-      teacherToken = '';
-      try { sessionStorage.removeItem('ml-v2-teacher-token'); } catch {}
-      view = 'rooms';
-      dashboard = null;
-      projection = null;
-      render();
-      openTeacherLogin();
-    } else if (force) {
-      notify(err.message, true);
-    }
-  } finally {
-    polling = false;
-    if (refreshQueued) { refreshQueued = false; refresh(true); }
-  }
+  })();
+  return activeRefreshPromise;
 }
 
 function schedulePoll() {
@@ -7218,66 +7687,58 @@ document.addEventListener('click', async e => {
     return;
   }
 
-  // 1-click present winning group on Projector with privacy mask ON
+  // 1-click present winning group on Projector with privacy mask ON (instant optimistic fullscreen + parallel fetch!)
   const presGrpBtn = e.target.closest('[data-present-group]');
   if (presGrpBtn && selectedSessionId) {
-    const gid = presGrpBtn.dataset.presentGroup;
-    try {
-      await rpc('v2_updateConfig', { sessionId: selectedSessionId, presenterGroupId: gid, projectorMode: 'GROUP', projectorGroupId: gid, projectorMaskHeader: true });
-      projectorSplitFull = true;
-      wsZoomState = null;
-      view = 'projector';
-      location.hash = 'projector';
-      await refresh(true);
-      await loadProjectorGroupImages(gid);
-      schedulePoll();
-    } catch (err) { notify(err.message, true); }
+    await openSplitFullscreenForGroup(presGrpBtn.dataset.presentGroup, true);
     return;
   }
 
   // 1-click Fullscreen 2-page Side-by-Side Viewer from Teacher 8-Team Aura Board
   const presSplitBtn = e.target.closest('[data-present-split]');
   if (presSplitBtn && selectedSessionId) {
-    const gid = presSplitBtn.dataset.presentSplit;
-    try {
-      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'GROUP', projectorGroupId: gid, projectorMaskHeader: true });
-      projectorSplitFull = true;
-      projectorClockFull = false;
-      wsZoomState = null;
-      view = 'projector';
-      location.hash = 'projector';
-      await refresh(true);
-      await loadProjectorGroupImages(gid);
-      schedulePoll();
-    } catch (err) { notify(err.message, true); }
+    await openSplitFullscreenForGroup(presSplitBtn.dataset.presentSplit, false);
     return;
   }
 
-  // 1-click Fullscreen 2-page Side-by-Side Viewer directly from Projector 8-Team Wall or Fullscreen Switcher
-  const openSplitBtn = e.target.closest('[data-open-split-group], [data-split-switch-group]');
+  // 1-click Fullscreen 2-page Side-by-Side Viewer directly from Projector 8-Team Wall, Fullscreen Switcher, or Teacher Image Modal
+  const openSplitBtn = e.target.closest('[data-open-split-group], [data-split-switch-group], [data-modal-open-split]');
   if (openSplitBtn && !openSplitBtn.disabled && selectedSessionId) {
-    const gid = openSplitBtn.dataset.openSplitGroup || openSplitBtn.dataset.splitSwitchGroup;
-    try {
-      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'GROUP', projectorGroupId: gid });
-      projectorSplitFull = true;
-      wsZoomState = null;
-      await refresh(true);
-      await loadProjectorGroupImages(gid);
-    } catch (err) { notify(err.message, true); }
+    const gid = openSplitBtn.dataset.openSplitGroup || openSplitBtn.dataset.splitSwitchGroup || openSplitBtn.dataset.modalOpenSplit;
+    if (openSplitBtn.dataset.modalOpenSplit) dismiss();
+    await openSplitFullscreenForGroup(gid, false);
+    return;
+  }
+
+  // Open Teacher Group Image Modal from 8-Team Board card or Retry button inside modal
+  const boardViewImgBtn = e.target.closest('[data-board-view-img], [data-retry-teacher-modal]');
+  if (boardViewImgBtn) {
+    const gid = boardViewImgBtn.dataset.boardViewImg || boardViewImgBtn.dataset.retryTeacherModal;
+    await openTeacherGroupImageModal(gid, Boolean(boardViewImgBtn.dataset.retryTeacherModal));
+    return;
+  }
+
+  // Zoom image directly inside Teacher Group Image Modal
+  const teacherModalZoomBtn = e.target.closest('[data-teacher-modal-zoom]');
+  if (teacherModalZoomBtn) {
+    const pg = Number(teacherModalZoomBtn.dataset.teacherModalZoom);
+    const src = teacherModalImages.urls?.[pg - 1];
+    if (src) openZoomModal(`ใบงาน A · กลุ่ม ${esc(teacherModalImages.groupId)} · หน้า ${pg}`, src);
     return;
   }
 
   // Projector interactive worksheet zoom (opens zoomed high-res viewer for Page 1 or Page 2)
   const projZoomBtn = e.target.closest('[data-proj-zoom-page]');
-  if (projZoomBtn && projection?.selectedGroup) {
+  if (projZoomBtn) {
     const pg = Number(projZoomBtn.dataset.projZoomPage);
     const src = projectorImages['page' + pg];
+    const gid = projectorImages.groupId || projectorSplitGroupId || projection?.selectedGroup?.groupId || '';
     if (src) {
       wsZoomState = {
-        title: `ใบงาน A · กลุ่ม ${projection.selectedGroup.groupId} · หน้า ${pg}`,
+        title: `ใบงาน A · กลุ่ม ${gid} · หน้า ${pg}`,
         src,
         scale: 1.5,
-        maskHeader: Boolean(projection.session?.projectorMaskHeader)
+        maskHeader: Boolean((projection || dashboard)?.session?.projectorMaskHeader !== false)
       };
       render();
     }
@@ -7540,7 +8001,7 @@ document.addEventListener('click', async e => {
         lastSyncedPhaseKey = `${selectedSessionId}:${target}`;
         dismiss();
         notify('เปลี่ยนสถานะกิจกรรมเรียบร้อยแล้ว');
-        await refresh(true);
+        await refresh(true, { refreshSessions: target === 'ARCHIVED' });
       } catch (err) { notify(err.message, true); }
     };
     if (needConf) {
@@ -7686,6 +8147,7 @@ document.addEventListener('click', async e => {
       b.disabled = true;
       try {
         await rpc('v2_teacherDeleteGroupPage', { sessionId: selectedSessionId, groupId: gid, page: pg });
+        invalidateGroupImageCache(selectedSessionId, gid, pg);
         if (projectorImages.groupId === gid) projectorImages['page' + pg] = null;
         if (wsZoomState) wsZoomState = null;
         dismiss();
@@ -7756,10 +8218,11 @@ document.addEventListener('click', async e => {
     teacherDelModalBtn.disabled = true;
     try {
       await rpc('v2_teacherDeleteGroupPage', { sessionId: selectedSessionId, groupId: gid, page: pg });
+      invalidateGroupImageCache(selectedSessionId, gid, pg);
       if (projectorImages.groupId === gid) projectorImages['page' + pg] = null;
       notify(`ลบภาพใบงาน A หน้า ${pg} ของกลุ่ม ${gid} แล้ว (นักเรียนส่งใหม่เฉพาะหน้านั้นได้เลย)`);
       await refresh(true);
-      await openTeacherGroupImageModal(gid);
+      await openTeacherGroupImageModal(gid, true);
     } catch (err) {
       notify(err.message, true);
       teacherDelModalBtn.disabled = false;
@@ -7787,10 +8250,17 @@ document.addEventListener('click', async e => {
   if (projGrp) {
     const gid = projGrp.dataset.projectGroup;
     try {
-      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'GROUP', projectorGroupId: gid });
+      projectorSplitFull = false;
+      projectorSplitGroupId = gid;
+      wsZoomState = null;
       view = 'projector';
-      await refresh(true);
-      await loadProjectorGroupImages(gid);
+      location.hash = 'projector';
+      render();
+      await Promise.all([
+        loadProjectorGroupImages(gid),
+        rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'GROUP', projectorGroupId: gid }).then(() => refresh(true))
+      ]);
+      schedulePoll();
     } catch (err) { notify(err.message, true); }
     return;
   }
@@ -7858,9 +8328,12 @@ document.addEventListener('click', async e => {
   if (projPickGrp) {
     const gid = projPickGrp.dataset.projGroup;
     try {
-      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorGroupId: gid });
-      await refresh(true);
-      await loadProjectorGroupImages(gid);
+      projectorSplitGroupId = gid;
+      render();
+      await Promise.all([
+        loadProjectorGroupImages(gid),
+        rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorGroupId: gid }).then(() => refresh(true))
+      ]);
     } catch (err) { notify(err.message, true); }
     return;
   }
@@ -7979,36 +8452,34 @@ document.addEventListener('click', async e => {
       const peer = studentSnap.group?.assignedPeer;
       if (!peer) return;
       notify('กำลังโหลดภาพผลงานกลุ่มเพื่อน...');
-      groupUi.peerImages = [null, null];
-      for (const pg of [1, 2]) {
-        try {
-          const img = await rpc('v2_getGroupImage', {
-            sessionId: studentClaim.sessionId,
-            studentId: studentClaim.studentId,
-            claimToken: studentClaim.claimToken,
-            groupId: peer.targetGroupId,
-            page: pg
-          });
-          groupUi.peerImages[pg - 1] = img.dataUrl;
-        } catch {}
+      const res = await fetchGroupTwoPages({
+        sessionId: studentClaim.sessionId,
+        studentId: studentClaim.studentId,
+        claimToken: studentClaim.claimToken,
+        groupId: peer.targetGroupId,
+        asTeacher: false,
+        forceReload: true
+      });
+      groupUi.peerImages = [res.page1, res.page2];
+      if (!res.page1 && !res.page2 && (res.errors[0] || res.errors[1])) {
+        notify(res.errors[0] || res.errors[1], true);
       }
       render();
     }
     else if (action === 'loadExtraPeerImages') {
       if (!groupUi.extraTargetGroupId || !studentClaim) return;
       notify(`กำลังโหลดภาพผลงานกลุ่ม ${groupUi.extraTargetGroupId}...`);
-      groupUi.extraPeerImages = [null, null];
-      for (const pg of [1, 2]) {
-        try {
-          const img = await rpc('v2_getGroupImage', {
-            sessionId: studentClaim.sessionId,
-            studentId: studentClaim.studentId,
-            claimToken: studentClaim.claimToken,
-            groupId: groupUi.extraTargetGroupId,
-            page: pg
-          });
-          groupUi.extraPeerImages[pg - 1] = img.dataUrl;
-        } catch {}
+      const res = await fetchGroupTwoPages({
+        sessionId: studentClaim.sessionId,
+        studentId: studentClaim.studentId,
+        claimToken: studentClaim.claimToken,
+        groupId: groupUi.extraTargetGroupId,
+        asTeacher: false,
+        forceReload: true
+      });
+      groupUi.extraPeerImages = [res.page1, res.page2];
+      if (!res.page1 && !res.page2 && (res.errors[0] || res.errors[1])) {
+        notify(res.errors[0] || res.errors[1], true);
       }
       render();
     }
@@ -8035,27 +8506,38 @@ document.addEventListener('click', async e => {
     else if (action === 'toggleSplitFullscreen') {
       projectorSplitFull = !projectorSplitFull;
       wsZoomState = null;
-      if (projectorSplitFull) projectorClockFull = false;
+      if (projectorSplitFull) {
+        projectorClockFull = false;
+        const gid = projectorSplitGroupId || projection?.selectedGroup?.groupId || '';
+        if (gid) projectorSplitGroupId = gid;
+      }
       render();
     }
     else if (action === 'closeWsZoom') {
       wsZoomState = null;
       render();
     }
+    else if (action === 'retryProjectorImages') {
+      const gid = projectorSplitGroupId || projection?.selectedGroup?.groupId || projectorImages.groupId || '';
+      if (gid) await loadProjectorGroupImages(gid, true);
+    }
     else if (action === 'refreshBoard') {
-      await refresh(true);
-      if (view === 'projector' && projection?.selectedGroup?.groupId) {
-        await loadProjectorGroupImages(projection.selectedGroup.groupId);
+      const gid = projectorSplitGroupId || projection?.selectedGroup?.groupId || '';
+      if (view === 'projector' && gid) {
+        await Promise.all([refresh(true), loadProjectorGroupImages(gid, true)]);
+      } else {
+        await refresh(true);
       }
       notify('อัปเดตสถานะงานกลุ่มและยอดดาวออร่าล่าสุดแล้ว');
     }
     else if (action === 'openProjectorBoard') {
-      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'GROUP', projectorMaskHeader: true });
       projectorSplitFull = false;
       projectorClockFull = false;
       wsZoomState = null;
       view = 'projector';
       location.hash = 'projector';
+      render();
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'GROUP', projectorMaskHeader: true });
       await refresh(true);
       schedulePoll();
     }
@@ -8076,7 +8558,7 @@ document.addEventListener('click', async e => {
       view = 'projector'; location.hash = 'projector';
       await refresh(true); schedulePoll();
     }
-    else if (action === 'goTeacher') { projectorClockFull = false; projectorSplitFull = false; wsZoomState = null; view = 'teacher'; location.hash = 'teacher'; await refresh(true); schedulePoll(); }
+    else if (action === 'goTeacher') { projectorClockFull = false; projectorSplitFull = false; projectorSplitGroupId = ''; wsZoomState = null; view = 'teacher'; location.hash = 'teacher'; await refresh(true); schedulePoll(); }
     else if (action === 'toggleAutoPoll') { teacherAutoPoll = !teacherAutoPoll; render(); schedulePoll(); }
     else if (action === 'resetSim') {
       const exp = dashboard?.session?.predictSpec?.expectedPosCm ?? projection?.predictExpectedPosCm ?? 70;
@@ -8142,7 +8624,7 @@ document.addEventListener('click', async e => {
       const res = await rpc('v2_importRosterCommit', { csvText: rosterCsvCache, mode: rosterModeCache, room: rosterRoomCache, commitHash: rosterPreviewData.commitHash });
       rosterPreviewData = null;
       notify(`นำเข้าทะเบียนนักเรียนสำเร็จ ${res.importedCount} คน`);
-      await refresh(true);
+      await refresh(true, { refreshSessions: true });
     }
     else if (action === 'exportDownloadLocal') {
       const exp = await rpc('v2_exportRound', { sessionId: selectedSessionId, saveToDrive: false });
@@ -8239,9 +8721,10 @@ document.addEventListener('change', async e => {
         base64Data: compressed.base64Data,
         uploadKey: `tchr-pre-${gid}-p${page}-${uuid().slice(0, 8)}`
       }, 'apiUpload');
+      invalidateGroupImageCache(selectedSessionId, gid, page);
       notify(`อัปโหลดภาพใบงาน A หน้า ${page} ให้กลุ่ม ${gid} เรียบร้อยแล้ว`);
       await refresh(true);
-      await openTeacherGroupImageModal(gid);
+      await openTeacherGroupImageModal(gid, true);
     } catch (err) {
       notify(ML_ERRORS[err.message] || err.message, true);
     } finally {

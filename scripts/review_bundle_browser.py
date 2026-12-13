@@ -350,15 +350,18 @@ def main():
             # Verify 60-min visual Guideline Strip highlights current stage on Teacher Dashboard
             t_page.locator('#teacherGuidelineStrip .guide-step.current').wait_for()
 
-            # Teacher views Groups tab, checks 8-Team Live Aura Board (.aura-leader on G02!) & Fullscreen 2-Page Split + Zoom!
+            # Teacher views Groups tab, checks 8-Team Live Aura Board (.aura-leader & yellow stars on G02!) & Modal Zoom + Fullscreen 2-Page Split!
             t_page.locator('.subtab[data-teacher-tab="groups"]').click()
             t_page.locator('#presenterSummaryPanel').wait_for()
             t_page.locator('#presenterSummaryPanel .team-card.aura-leader').wait_for()
-            assert 'G02' in t_page.locator('#presenterSummaryPanel .team-card.aura-leader').inner_text()
+            aura_txt = t_page.locator('#presenterSummaryPanel .team-card.aura-leader').inner_text()
+            assert 'G02' in aura_txt and '(ได้ 3 ดาวเหลือง)' in aura_txt, f'Expected clear yellow star label, got: {aura_txt}'
             t_page.screenshot(path=str(ARTIFACTS / 'v2-teacher-8team-aura-1440.png'), full_page=True)
 
-            # 1-click Fullscreen Side-by-Side 2-Page Viewer for G01 -> verify left/right pages + privacy mask + interactive Zoom!
-            t_page.locator('[data-present-split="G01"]').click()
+            # Test Teacher Modal Image Viewer -> Clickable Zoom -> 1-Click Jump to Fullscreen 2-Page Split!
+            t_page.locator('[data-board-view-img="G01"]').click()
+            t_page.locator('[data-teacher-modal-zoom="1"]').first.wait_for()
+            t_page.locator('[data-modal-open-split="G01"]').click()
             t_page.locator('#wsFullscreenOverlay').wait_for()
             t_page.locator('#wsFullscreenOverlay .ws-split-pane img').nth(1).wait_for()
             t_page.locator('#wsFullscreenOverlay .privacy-mask-bar').first.wait_for()

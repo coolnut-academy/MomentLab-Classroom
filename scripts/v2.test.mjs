@@ -1087,11 +1087,19 @@ test('GRP-EDIT: student delete/reopen/repost during GROUP_UPLOAD + teacher singl
   assert.equal(fin2.finalized, true);
   assert.notEqual(fin2.receipt, fin1.receipt);
 
-  // Verify cold-read returns the newly uploaded fixed image
+  // Verify cold-read returns the newly uploaded fixed image (both single page and fast batch page='both')
   const fetched2 = h.ok('v2_getGroupImage', {
     sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken, groupId: 'G01', page: 2
   });
   assert.equal(fetched2.dataUrl, 'data:image/png;base64,' + imgFixed2);
+  const fetchedBothTeacher = h.tOk('v2_getGroupImage', {
+    sessionId: s.sessionId, groupId: 'G01', page: 'both', asTeacher: true
+  });
+  assert.ok(fetchedBothTeacher.page1 && fetchedBothTeacher.page1.startsWith('data:image/jpeg;base64,'));
+  assert.equal(fetchedBothTeacher.page2, 'data:image/png;base64,' + imgFixed2);
+  assert.equal(h.api('v2_getGroupImage', {
+    sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken, groupId: 'G01', page: 'both'
+  }).code, 'ACCESS_DENIED');
 
   // 4. Advance to PEER_REVIEW: student self-reopen MUST be denied (NOT_OPEN)!
   h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PEER_REVIEW' });

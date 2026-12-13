@@ -1396,6 +1396,163 @@ body.clock-fs-open .toast { top: 22px; bottom: auto; z-index: 110; }
 .page-del-x:hover { background: #b91c1c; }
 .danger-link { color: #dc2626 !important; }
 [data-theme="dark"] .danger-link { color: #f87171 !important; }
+
+/* ============================================================================
+   Global Top Loading Progress Bar + Live Busy Pill + Inline Image Progress
+   ============================================================================ */
+@keyframes mlProgressIndet {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+@keyframes mlSpin {
+  to { transform: rotate(360deg); }
+}
+
+.global-progress-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 5px;
+  z-index: 200;
+  background: rgba(37, 99, 235, 0.14);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+.global-progress-bar.active { opacity: 1; }
+.global-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #2563eb 0%, #06b6d4 55%, #facc15 100%);
+  box-shadow: 0 0 12px rgba(37, 99, 235, 0.55);
+  transition: width 0.35s ease;
+}
+
+.global-busy-pill {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 201;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #ffffff;
+  border: 1.5px solid #38bdf8;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.32);
+  font-family: var(--font-display);
+  font-size: 0.86rem;
+  font-weight: 700;
+  pointer-events: none;
+  max-width: calc(100vw - 24px);
+  white-space: nowrap;
+}
+.global-busy-pill.hidden { display: none; }
+.busy-spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #fde047;
+  animation: mlSpin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+.img-loading-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 16px;
+  width: 100%;
+  max-width: 340px;
+  text-align: center;
+}
+.img-loading-bar {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border-color);
+  overflow: hidden;
+  position: relative;
+}
+.img-loading-bar-fill {
+  width: 42%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2563eb, #06b6d4, #facc15);
+  animation: mlProgressIndet 1.25s ease-in-out infinite;
+}
+.img-error-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 18px 14px;
+  color: var(--ink);
+}
+
+/* ============================================================================
+   Unmistakable Bright Yellow Stars + Explicit Parenthesized Count
+   ============================================================================ */
+.team-star-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ystar-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-size: 0.84rem;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.ystar-badge.lit {
+  background: #27200a;
+  color: #fef08a;
+  border: 2px solid #facc15;
+  box-shadow: 0 3px 10px rgba(234, 179, 8, 0.28);
+}
+[data-theme="dark"] .ystar-badge.lit {
+  background: #3b2805;
+  color: #fef08a;
+  border-color: #fde047;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.35);
+}
+.ystar-icons {
+  color: #fde047;
+  font-size: 1.08rem;
+  letter-spacing: 1px;
+  text-shadow: 0 0 8px rgba(250, 204, 21, 0.65);
+}
+.ystar-badge.zero {
+  background: var(--bg-soft);
+  color: var(--muted);
+  border: 1px solid var(--border-subtle);
+  font-weight: 600;
+}
+.ystar-empty { color: var(--muted); letter-spacing: 1px; }
+.ystar-inline {
+  color: #eab308;
+  font-size: 0.96rem;
+  letter-spacing: 1px;
+  text-shadow: 0 0 1px rgba(133, 77, 14, 0.55);
+}
+[data-theme="dark"] .ystar-inline { color: #fde047; }
+.ystar-chip-stars { color: #facc15; font-weight: 900; }
 .team-card-stats {
   display: flex;
   justify-content: space-between;
