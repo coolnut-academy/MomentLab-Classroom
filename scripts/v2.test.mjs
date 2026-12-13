@@ -255,14 +255,24 @@ test('SES-03: strict phase gating, cannot jump to POST_OPEN early, server deadli
   assert.equal(sub1.accepted, true);
   assert.ok(sub1.receipt.startsWith('PRE-'));
 
-  // Advance past server deadline (360s)
+  // Advance past pacing timer (360s): timer freezes at 00:00 WITHOUT auto-closing!
+  // Teacher manually controls when to close the activity, so Student 2 can still submit until teacher clicks close.
   h.advance(360001);
-  // Student 2 rejected with DEADLINE_PASSED
-  assert.equal(h.api('v2_submitPre', {
+  const sub2 = h.ok('v2_submitPre', {
     sessionId: s.sessionId, studentId: '00102', claimToken: c2.claimToken,
-    submissionKey: 'sub-key-late-0002', answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
-    predictPositionCm: 70, predictReason: 'late'
-  }).code, 'DEADLINE_PASSED');
+    submissionKey: 'sub-key-after-clock-0002', answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
+    predictPositionCm: 70, predictReason: 'ส่งก่อนครูกดปิดรับ'
+  });
+  assert.equal(sub2.accepted, true);
+
+  // Teacher manually closes PRE_OPEN -> NOW late Student 3 is strictly rejected with NOT_OPEN!
+  const c3 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00103', deviceId: 'dev-ses3-3' });
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  assert.equal(h.api('v2_submitPre', {
+    sessionId: s.sessionId, studentId: '00103', claimToken: c3.claimToken,
+    submissionKey: 'sub-key-after-close-0003', answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
+    predictPositionCm: 70, predictReason: 'late after teacher close'
+  }).code, 'NOT_OPEN');
 
   // Student 1 exact idempotent retry STILL succeeds after close & returns exact same receipt!
   const retry1 = h.ok('v2_submitPre', {
@@ -281,7 +291,6 @@ test('SES-03: strict phase gating, cannot jump to POST_OPEN early, server deadli
   }).code, 'SUBMISSION_CONFLICT');
 
   // Cannot reopen PRE_OPEN after PRE_CLOSED
-  h.tOk('v2_closePhase', { sessionId: s.sessionId });
   assert.equal(h.tApi('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' }).code, 'BAD_STATE');
 });
 
@@ -962,7 +971,7 @@ test('Room ม.4/2 (test-on-product): 30 mock students, room normalization 4/2, 
   const snap = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: '94201', claimToken: c1.claimToken });
   assert.equal(snap.preQuiz.items.length, 3);
   const proj = h.tOk('v2_projection', { sessionId: s.sessionId });
-  assert.equal(proj.session.preDurationMs, 360000);
+  assert.equal(proj.session.preDurationMs, 180000);
   assert.equal(proj.session.postDurationMs, 300000);
 });
 
@@ -1142,8 +1151,293 @@ test('GRP-EDIT: student delete/reopen/repost during GROUP_UPLOAD + teacher singl
   const activeFiles = [...h.drive.files.values()].filter(f => !f.trashed);
   assert.equal(activeFiles.length, 4);
 
-  // 6. Advance to GROUP_DISCUSS: teacher reopen MUST fail with BAD_STATE (immutable pre-revision evidence!)
+  // 6. Advance to GROUP_DISCUSS: teacher CAN freely delete a blurry page on a FINALIZED group in 1 click!
+  //    Page 1 stays intact, Page 2 is trashed & cleared, and G01 auto-unlocks to re-upload ONLY Page 2!
   h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_DISCUSS' });
-  assert.equal(h.tApi('v2_teacherReopenGroupUpload', { sessionId: s.sessionId, groupId: 'G01' }).code, 'BAD_STATE');
-  assert.equal(h.tApi('v2_teacherDeleteGroupPage', { sessionId: s.sessionId, groupId: 'G01', page: 1 }).code, 'BAD_STATE');
+  const tDelDiscuss = h.tOk('v2_teacherDeleteGroupPage', { sessionId: s.sessionId, groupId: 'G01', page: 2 });
+  assert.equal(tDelDiscuss.deleted, true);
+  assert.equal(tDelDiscuss.uploadStatus, 'PARTIAL');
+  assert.deepEqual(tDelDiscuss.pagesUploaded, [true, false]);
+  assert.equal(tDelDiscuss.teacherEditUnlocked, true);
+  assert.equal(h.drive.files.get(up2b.data.fileId).trashed, true);
+
+  // Student refreshes -> sees Page 1 intact, Page 2 missing, teacherDeletedPage=2, and uploads ONLY Page 2!
+  const snapDiscussDel = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.deepEqual(snapDiscussDel.group.myGroup.pagesUploaded, [true, false]);
+  assert.equal(snapDiscussDel.group.myGroup.canEditUpload, true);
+  assert.equal(snapDiscussDel.group.myGroup.teacherDeletedPage, 2);
+
+  const up2Retake = h.apiUpload('v2_uploadGroupPage', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    page: 2, mimeType: 'image/png', base64Data: imgFixed2, uploadKey: 'discuss-retake-p2'
+  });
+  assert.equal(up2Retake.ok, true);
+  const finDiscuss = h.ok('v2_finalizeGroup', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(finDiscuss.finalized, true);
+  const snapAfterRetake = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(snapAfterRetake.group.myGroup.teacherDeletedPage, null);
+  assert.equal(snapAfterRetake.group.myGroup.canEditUpload, false);
+
+  // 7. Once ARCHIVED, teacher delete & reopen MUST still be blocked with SESSION_ARCHIVED!
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'B_PRACTICE' });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'POST_OPEN' });
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'ARCHIVED' });
+  assert.equal(h.tApi('v2_teacherReopenGroupUpload', { sessionId: s.sessionId, groupId: 'G01' }).code, 'SESSION_ARCHIVED');
+  assert.equal(h.tApi('v2_teacherDeleteGroupPage', { sessionId: s.sessionId, groupId: 'G01', page: 1 }).code, 'SESSION_ARCHIVED');
+});
+
+test('SCRIPT-60MIN: PREP check-in, 3-min Pre + 18/2/4/3-min activity timers, starHighlights presenter, wrench toggle & optional extra reviews', () => {
+  const h = createV2Harness();
+  const roster = setupClass(h, 'ม.4/1', 12, 96101);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'REAL', label: '60-Min Script Alignment', groupCount: 4 });
+  assert.equal(s.preDurationMs, 180000);
+  assert.equal(s.postDurationMs, 300000);
+
+  // 1. Student checks in during PREP (waiting room before 3-min timer starts)
+  const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[0].student_id, deviceId: 'scr-dev-01' });
+  const prepSnap = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(prepSnap.session.phase, 'PREP');
+  assert.equal(prepSnap.preQuiz, null);
+
+  // Open PRE_OPEN (3 min), verify +1 min extend, pause/freeze & resume WITHOUT closing or advancing phase!
+  const preOpen = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+  assert.equal(preOpen.phaseDeadline - preOpen.serverNow, 180000);
+  const extPre = h.tOk('v2_updateConfig', { sessionId: s.sessionId, timerAction: 'extend' });
+  assert.equal(extPre.phaseDeadline - preOpen.phaseDeadline, 60000);
+  h.advance(30000);
+  const pausedPre = h.tOk('v2_updateConfig', { sessionId: s.sessionId, timerAction: 'pause' });
+  assert.equal(pausedPre.phase, 'PRE_OPEN');
+  assert.equal(pausedPre.phaseDeadline, null);
+  assert.equal(pausedPre.timerPausedRemainingMs, 210000);
+  const resumedPre = h.tOk('v2_updateConfig', { sessionId: s.sessionId, timerAction: 'resume' });
+  assert.equal(resumedPre.phase, 'PRE_OPEN');
+  assert.equal(resumedPre.timerPausedRemainingMs, null);
+  assert.equal(resumedPre.phaseDeadline - resumedPre.serverNow, 210000);
+
+  // Waiting student now immediately receives PreQuiz without re-login!
+  const openSnap = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(openSnap.session.phase, 'PRE_OPEN');
+  assert.equal(openSnap.preQuiz.items.length, 3);
+
+  // 2. Soft activity timers: GROUP_REGISTER (18m), GROUP_UPLOAD (2m), PEER_REVIEW (4m) + stop/start
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  const gr = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_REGISTER' });
+  assert.equal(gr.phaseDeadline - gr.serverNow, 1080000);
+
+  const c2 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[3].student_id, deviceId: 'scr-dev-02' });
+  const c3 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[6].student_id, deviceId: 'scr-dev-03' });
+  h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken, groupId: 'G01', memberIds: [roster[0].student_id, roster[1].student_id] });
+  h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken, groupId: 'G02', memberIds: [roster[3].student_id, roster[4].student_id] });
+  h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[6].student_id, claimToken: c3.claimToken, groupId: 'G03', memberIds: [roster[6].student_id, roster[7].student_id] });
+
+  const gu = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_UPLOAD' });
+  assert.equal(gu.phaseDeadline - gu.serverNow, 120000);
+
+  const pr = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PEER_REVIEW' });
+  assert.equal(pr.phaseDeadline - pr.serverNow, 240000);
+
+  // G01 -> G02 (3 stars) and G02 -> G03 (3 stars) -> TIE between G02 and G03!
+  h.ok('v2_submitReview', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken, toGroupId: 'G02', stars: 3, comment: 'วัดแขนโมเมนต์จากจุดหมุนถูกต้องชัดเจน', submissionKey: 'scr-rev-g1-g2-0001' });
+  h.ok('v2_submitReview', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken, toGroupId: 'G03', stars: 3, comment: 'คิดน้ำหนักไม้เมตรและทิศตามเข็มถูกต้อง', submissionKey: 'scr-rev-g2-g3-0001' });
+
+  const dashTie = h.tOk('v2_dashboard', { sessionId: s.sessionId });
+  assert.equal(dashTie.starHighlights.maxStars, 3);
+  assert.deepEqual(dashTie.starHighlights.topGroupIds, ['G02', 'G03']);
+  assert.equal(dashTie.starHighlights.isTie, true);
+  assert.equal(dashTie.starHighlights.effectivePresenterGroupId, null);
+
+  // Enable optionalExtraReviews -> G01 sees G03 as extraReviewTarget and votes 2 stars -> G03 becomes sole leader (5 stars)!
+  h.tOk('v2_updateConfig', { sessionId: s.sessionId, optionalExtraReviews: true });
+  const snapExtra = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(snapExtra.group.extraReviewTargets.some(t => t.groupId === 'G03'), true);
+  h.ok('v2_submitReview', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken, toGroupId: 'G03', stars: 2, comment: 'สรุปข้อ 5 เพิ่มเติมได้ดีและเข้าใจง่าย', submissionKey: 'scr-rev-g1-g3-0002' });
+
+  // Teacher stops 4-min timer on PEER_REVIEW ("ได้ดาวมากสุด = หยุดจับเวลา!")
+  const stoppedPr = h.tOk('v2_updateConfig', { sessionId: s.sessionId, timerAction: 'stop' });
+  assert.equal(stoppedPr.phaseDeadline, null);
+
+  const projWin = h.tOk('v2_projection', { sessionId: s.sessionId });
+  assert.equal(projWin.starHighlights.maxStars, 5);
+  assert.deepEqual(projWin.starHighlights.topGroupIds, ['G03']);
+  assert.equal(projWin.starHighlights.effectivePresenterGroupId, 'G03');
+  assert.ok(!JSON.stringify(projWin).includes('นักเรียนทดสอบ'), 'Projector must remain strictly zero PII');
+
+  // 3. B_PRACTICE starts untimed for wrench chat, wrench reveal persists, start timer -> 3 min (180000ms)
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_DISCUSS' });
+  const bp = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'B_PRACTICE' });
+  assert.equal(bp.phaseDeadline, null);
+  const wr = h.tOk('v2_updateConfig', { sessionId: s.sessionId, projectorWrenchReveal: true });
+  assert.equal(wr.projectorWrenchReveal, true);
+  const bpTimed = h.tOk('v2_updateConfig', { sessionId: s.sessionId, timerAction: 'start' });
+  assert.equal(bpTimed.phaseDeadline - bpTimed.serverNow, 180000);
+});
+
+test('DUP-STAR & 8-TEAM-BOARD: strict single-vote lock across teammates/remaps/paper + zero-PII 8-team projection board', () => {
+  const h = createV2Harness();
+  const roster = setupClass(h, 'ม.4/1', 12, 97101);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'REAL', label: 'Duplicate Star Guard', groupCount: 8 });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_REGISTER' });
+
+  const g1Rep = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[0].student_id, deviceId: 'dup-dev-1a' });
+  const g1Mate = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[1].student_id, deviceId: 'dup-dev-1b' });
+  const g2Rep = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[3].student_id, deviceId: 'dup-dev-2a' });
+  const g3Rep = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[6].student_id, deviceId: 'dup-dev-3a' });
+
+  h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: g1Rep.claimToken, groupId: 'G01', memberIds: [roster[0].student_id, roster[1].student_id] });
+  h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: g2Rep.claimToken, groupId: 'G02', memberIds: [roster[3].student_id, roster[4].student_id] });
+  h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[6].student_id, claimToken: g3Rep.claimToken, groupId: 'G03', memberIds: [roster[6].student_id, roster[7].student_id] });
+
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_UPLOAD' });
+  const img1 = createSyntheticJpegBase64('G02-P1');
+  const img2 = createSyntheticJpegBase64('G02-P2');
+  h.apiUpload('v2_uploadGroupPage', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: g2Rep.claimToken, page: 1, mimeType: 'image/jpeg', base64Data: img1, uploadKey: 'dup-g2-p1-0001' });
+  h.apiUpload('v2_uploadGroupPage', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: g2Rep.claimToken, page: 2, mimeType: 'image/jpeg', base64Data: img2, uploadKey: 'dup-g2-p2-0001' });
+  h.ok('v2_finalizeGroup', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: g2Rep.claimToken });
+
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PEER_REVIEW' });
+
+  // 1. G01 rep votes 3 stars for G02 -> succeeds
+  const firstVote = h.ok('v2_submitReview', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: g1Rep.claimToken,
+    toGroupId: 'G02', stars: 3, comment: 'แสดงแขนโมเมนต์และวิธีคิดถูกต้องครบถ้วน', submissionKey: 'dup-key-g1-g2-0001'
+  });
+  assert.equal(firstVote.accepted, true);
+
+  // 2. Exact same submissionKey retry -> idempotent true (no extra stars!)
+  const idemVote = h.ok('v2_submitReview', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: g1Rep.claimToken,
+    toGroupId: 'G02', stars: 3, comment: 'แสดงแขนโมเมนต์และวิธีคิดถูกต้องครบถ้วน', submissionKey: 'dup-key-g1-g2-0001'
+  });
+  assert.equal(idemVote.idempotent, true);
+
+  // 3. Same rep double-submit with a NEW submissionKey -> rejected DUPLICATE_REVIEW
+  assert.equal(h.api('v2_submitReview', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: g1Rep.claimToken,
+    toGroupId: 'G02', stars: 3, comment: 'กดซ้ำครั้งที่สอง', submissionKey: 'dup-key-g1-g2-0002'
+  }).code, 'DUPLICATE_REVIEW');
+
+  // 4. Teammate #2 of G01 on a second phone attempts to vote G01 -> G02 -> rejected DUPLICATE_REVIEW!
+  assert.equal(h.api('v2_submitReview', {
+    sessionId: s.sessionId, studentId: roster[1].student_id, claimToken: g1Mate.claimToken,
+    toGroupId: 'G02', stars: 3, comment: 'เพื่อนร่วมกลุ่มลองกดดาวซ้ำ', submissionKey: 'dup-key-g1mate-0003'
+  }).code, 'DUPLICATE_REVIEW');
+
+  // 5. Even if peers are remapped while optionalExtraReviews is OFF, G01 CANNOT cast a 2nd vote for G03!
+  h.tOk('v2_remapPeers', { sessionId: s.sessionId, activeGroupIds: ['G01', 'G03', 'G02'] });
+  assert.equal(h.api('v2_submitReview', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: g1Rep.claimToken,
+    toGroupId: 'G03', stars: 3, comment: 'ลองกดโหวตเพิ่มหลังปรับคู่', submissionKey: 'dup-key-g1-g3-0004'
+  }).code, 'DUPLICATE_REVIEW');
+
+  // 6. Paper fallback duplicate for G01 -> G02 also rejected DUPLICATE_REVIEW!
+  assert.equal(h.tApi('v2_recordGroupPaperFallback', {
+    sessionId: s.sessionId, kind: 'review', fromGroupId: 'G01', toGroupId: 'G02', stars: 3, comment: 'ซ้ำกับดิจิทัล'
+  }).code, 'DUPLICATE_REVIEW');
+
+  // 7. Verify Projector 8-team board has exact star count (3, NEVER 6 or 9!), hasPage1/hasPage2 & ZERO PII!
+  const proj = h.tOk('v2_projection', { sessionId: s.sessionId });
+  assert.equal(proj.groupSummary.length, 8);
+  const g02 = proj.groupSummary.find(g => g.groupId === 'G02');
+  const g01 = proj.groupSummary.find(g => g.groupId === 'G01');
+  assert.equal(g02.hasPage1, true);
+  assert.equal(g02.hasPage2, true);
+  assert.equal(g02.receivedStarsTotal, 3);
+  assert.equal(g02.receivedReviewsCount, 1);
+  assert.equal(g01.givenReviewsCount, 1);
+  assert.deepEqual(proj.starHighlights.topGroupIds, ['G02']);
+  const projJson = JSON.stringify(proj);
+  assert.ok(!projJson.includes(roster[0].student_id));
+  assert.ok(!projJson.includes('นักเรียนทดสอบ'));
+});
+
+test('TEACHER-FREE-DELETE: teacher deletes review (allows revote), deletes Pre/Post submission (allows retake) & resets finalized group', () => {
+  const h = createV2Harness();
+  const roster = setupClass(h, 'ม.4/1', 10, 98101);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'REAL', label: 'Teacher Free Delete', groupCount: 4 });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
+
+  const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[0].student_id, deviceId: 'fd-dev-1' });
+  const c2 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[3].student_id, deviceId: 'fd-dev-2' });
+
+  // 1. Student submits Precheck -> teacher deletes Precheck -> student can retake cleanly!
+  h.ok('v2_submitPre', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    submissionKey: 'fd-pre-key-00001', answers: { 'PRE-1': 'O1', 'PRE-2': 'O1', 'PRE-3': 'O1' },
+    predictPositionCm: 70, predictReason: 'ส่งครั้งแรกพลาด'
+  });
+  // Unauthorized student call rejected
+  assert.equal(h.api('v2_teacherDeleteSubmission', { sessionId: s.sessionId, studentId: roster[0].student_id, target: 'pre' }).code, 'TEACHER_EXPIRED');
+
+  const delPre = h.tOk('v2_teacherDeleteSubmission', { sessionId: s.sessionId, studentId: roster[0].student_id, target: 'pre' });
+  assert.equal(delPre.deleted, true);
+  const snapPreCleared = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(snapPreCleared.preReceipt, null);
+  assert.equal(snapPreCleared.preQuiz.items.length, 3);
+  const retakePre = h.ok('v2_submitPre', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    submissionKey: 'fd-pre-key-00002', answers: { 'PRE-1': 'O2', 'PRE-2': 'O2', 'PRE-3': 'O2' },
+    predictPositionCm: 65, predictReason: 'ส่งใหม่ถูกต้องแล้ว'
+  });
+  assert.equal(retakePre.accepted, true);
+
+  // 2. Group upload & peer review -> teacher deletes review -> stars drop to 0 and G01 can revote cleanly!
+  h.tOk('v2_closePhase', { sessionId: s.sessionId });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_REGISTER' });
+  h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken, groupId: 'G01', memberIds: [roster[0].student_id] });
+  h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken, groupId: 'G02', memberIds: [roster[3].student_id] });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_UPLOAD' });
+
+  const img1 = createSyntheticJpegBase64('FD-G2-P1');
+  const img2 = createSyntheticJpegBase64('FD-G2-P2');
+  const up1 = h.apiUpload('v2_uploadGroupPage', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken, page: 1, mimeType: 'image/jpeg', base64Data: img1, uploadKey: 'fd-g2-p1-01' });
+  const up2 = h.apiUpload('v2_uploadGroupPage', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken, page: 2, mimeType: 'image/jpeg', base64Data: img2, uploadKey: 'fd-g2-p2-01' });
+  h.ok('v2_finalizeGroup', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken });
+
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PEER_REVIEW' });
+  const rev1 = h.ok('v2_submitReview', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    toGroupId: 'G02', stars: 1, comment: 'เผลอกดดาวผิด', submissionKey: 'fd-rev-key-00001'
+  });
+  assert.equal(h.api('v2_teacherDeleteReview', { sessionId: s.sessionId, reviewId: rev1.reviewId }).code, 'TEACHER_EXPIRED');
+
+  const delRev = h.tOk('v2_teacherDeleteReview', { sessionId: s.sessionId, reviewId: rev1.reviewId });
+  assert.equal(delRev.deleted, true);
+
+  const dashAfterDelRev = h.tOk('v2_dashboard', { sessionId: s.sessionId });
+  assert.equal(dashAfterDelRev.counts.reviewsSubmitted, 0);
+  assert.equal(dashAfterDelRev.starHighlights.maxStars, 0);
+  const projAfterDelRev = h.tOk('v2_projection', { sessionId: s.sessionId });
+  assert.equal(projAfterDelRev.counts.reviewsSubmittedCount, 0);
+
+  // G01 can now submit a corrected 3-star review!
+  const rev2 = h.ok('v2_submitReview', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    toGroupId: 'G02', stars: 3, comment: 'ส่งใหม่ 3 ดาวถูกต้อง', submissionKey: 'fd-rev-key-00002'
+  });
+  assert.equal(rev2.accepted, true);
+  assert.equal(h.tOk('v2_projection', { sessionId: s.sessionId }).starHighlights.maxStars, 3);
+
+  // 3. Teacher can reset a FINALIZED group completely (trashes Drive files & clears members)
+  h.tOk('v2_teacherUpdateGroup', { sessionId: s.sessionId, groupId: 'G02', clearMembers: true, resetGroup: true });
+  assert.equal(h.drive.files.get(up1.data.fileId).trashed, true);
+  assert.equal(h.drive.files.get(up2.data.fileId).trashed, true);
+  const g02After = h.tOk('v2_dashboard', { sessionId: s.sessionId }).groups.find(g => g.groupId === 'G02');
+  assert.equal(g02After.uploadStatus, 'EMPTY');
+  assert.equal(g02After.memberIds.length, 0);
+
+  // 4. Teacher deletes Postcheck -> student can retake cleanly!
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'B_PRACTICE' });
+  h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'POST_OPEN' });
+  h.ok('v2_submitPost', {
+    sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken,
+    submissionKey: 'fd-post-key-0001', answers: { 'POST-1': 'O1', 'POST-2': 'O1', 'POST-3': 'O1', 'POST-4': 'O1' },
+    selfAssess: 'PARTIAL', nextStep: 'ส่งพลาด'
+  });
+  h.tOk('v2_teacherDeleteSubmission', { sessionId: s.sessionId, studentId: roster[0].student_id, target: 'post' });
+  const snapPostCleared = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
+  assert.equal(snapPostCleared.postReceipt, null);
+  assert.equal(snapPostCleared.postQuiz.items.length, 4);
 });

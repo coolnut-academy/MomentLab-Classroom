@@ -172,6 +172,7 @@ function dispatchV2_(action, data, teacherToken) {
     'v2_schemaInit', 'v2_importRosterCommit', 'v2_createSession', 'v2_recoverFailedSession',
     'v2_setPhase', 'v2_closePhase', 'v2_updateConfig', 'v2_resetClaim',
     'v2_teacherUpdateGroup', 'v2_teacherDeleteGroupPage', 'v2_teacherReopenGroupUpload', 'v2_teacherFinalizeGroup',
+    'v2_teacherDeleteReview', 'v2_teacherDeleteSubmission',
     'v2_remapPeers', 'v2_recordGroupPaperFallback',
     'v2_recordPaperFallback', 'v2_recordIntervention'
   ];
@@ -240,6 +241,8 @@ function dispatchV2_(action, data, teacherToken) {
     if (action === 'v2_teacherDeleteGroupPage') return mlDeleteGroupPage_(book, data, true);
     if (action === 'v2_teacherReopenGroupUpload') return mlReopenGroupUpload_(book, data, true);
     if (action === 'v2_teacherFinalizeGroup') return mlTeacherFinalizeGroup_(book, data);
+    if (action === 'v2_teacherDeleteReview') return mlTeacherDeleteReview_(book, data);
+    if (action === 'v2_teacherDeleteSubmission') return mlTeacherDeleteSubmission_(book, data);
     if (action === 'v2_remapPeers') return mlRemapPeerAssignments_(book, data);
     if (action === 'v2_recordGroupPaperFallback') return mlRecordGroupPaperFallback_(book, data);
     if (action === 'v2_recordPaperFallback') return mlRecordPaperFallback_(book, data);

@@ -40,7 +40,12 @@ let groupUi = {
   peerImagesLoadedFor: '',
   reviewStars: 0,
   reviewComment: '',
-  pendingReview: null
+  pendingReview: null,
+  extraTargetGroupId: '',
+  extraPeerImages: [null, null],
+  extraReviewStars: 0,
+  extraReviewComment: '',
+  pendingExtraReview: null
 };
 let postIdentityConfirmedFor = '';
 let submitting = false;
@@ -49,11 +54,15 @@ let submitting = false;
 let sessionsMeta = null;
 let selectedSessionId = '';
 let teacherTab = 'overview'; // overview | groups | outcomes | roster
+let lastSyncedPhaseKey = '';
 let dashboard = null;
 let projection = null;
-let teacherAutoPoll = false;
+let teacherAutoPoll = true;
+let projectorClockFull = false;
+let projectorSplitFull = false;
+let wsZoomState = null; // { title, src, scale, maskHeader }
 let simRightPosCm = 70;
-let projectorImages = { groupId: '', page1: null, page2: null };
+let projectorImages = { groupId: '', page1: null, page2: null, loading: false };
 let rosterPreviewData = null;
 let rosterCsvCache = '';
 let rosterModeCache = 'merge';
@@ -96,7 +105,12 @@ function resetGroupUi() {
     peerImagesLoadedFor: '',
     reviewStars: 0,
     reviewComment: '',
-    pendingReview: null
+    pendingReview: null,
+    extraTargetGroupId: '',
+    extraPeerImages: [null, null],
+    extraReviewStars: 0,
+    extraReviewComment: '',
+    pendingExtraReview: null
   };
 }
 
@@ -206,6 +220,24 @@ function rpc(action, data = {}, endpoint = 'api') {
   });
 }
 
+/** Auto-retry helper for BUSY lock contention during classroom bursts (preserves exact submissionKey). */
+async function rpcRetryBusy(action, data = {}, endpoint = 'api', maxRetries = 2) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await rpc(action, data, endpoint);
+    } catch (err) {
+      lastErr = err;
+      if (err?.code === 'BUSY' && attempt < maxRetries) {
+        await new Promise(r => setTimeout(r, 750 + attempt * 500 + Math.floor(Math.random() * 450)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 function activeSessionForRoom(roomName) {
   const r = roomsData?.rooms?.find(x => x.classroom === roomName);
   return r?.activeSession || null;
@@ -244,9 +276,7 @@ function savePostDraft() {
 
 function effectiveStudentPhase(sess) {
   if (!sess) return null;
-  const dl = sess.phaseDeadline;
-  if (sess.phase === 'PRE_OPEN' && dl && serverNow() >= dl) return 'PRE_CLOSED';
-  if (sess.phase === 'POST_OPEN' && dl && serverNow() >= dl) return 'POST_CLOSED';
+  // Timer is strictly a pacing cue; ONLY the teacher advancing/closing changes phase!
   return sess.phase;
 }
 
@@ -268,6 +298,28 @@ function modal(title, body, actions = '') {
 
 function dismiss() {
   if ($('#modal').open) $('#modal').close();
+}
+
+function openZoomModal(title, src, maskHeader = false) {
+  if (!src) return;
+  modal(title, `
+    <div class="zoom-toolbar">
+      <button type="button" class="button" data-modal-zoom-step="-0.25" style="min-height:36px">−</button>
+      <button type="button" class="button active" data-modal-zoom-scale="1" style="min-height:36px">100%</button>
+      <button type="button" class="button" data-modal-zoom-scale="1.5" style="min-height:36px">150%</button>
+      <button type="button" class="button" data-modal-zoom-scale="2" style="min-height:36px">200%</button>
+      <button type="button" class="button" data-modal-zoom-scale="2.5" style="min-height:36px">250%</button>
+      <button type="button" class="button" data-modal-zoom-step="0.25" style="min-height:36px">+</button>
+      <span class="zoom-level-badge" id="modalZoomLabel">100%</span>
+    </div>
+    <div class="zoom-stage-scroll">
+      <div class="zoom-img-frame" id="modalZoomFrame" data-scale="1" style="width:100%">
+        <img class="zoom-modal-img" src="${src}" alt="${esc(title)}">
+        ${maskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}
+      </div>
+    </div>
+    <p class="muted" style="font-size:12px;margin-top:8px;text-align:center">แตะปุ่ม 150%–250% เพื่อขยายอ่านลายมือ และเลื่อนภาพซ้าย–ขวาได้</p>
+  `, btn('ปิด', 'dismiss'));
 }
 
 // ============================================================================
@@ -326,7 +378,9 @@ function renderRoomMenuView() {
   const preDone = Boolean(hasSnap && studentSnap.preReceipt);
   const postDone = Boolean(hasSnap && studentSnap.postReceipt);
 
+  const prePrep = Boolean(active && phase === 'PREP');
   const preOpen = Boolean(active && phase === 'PRE_OPEN');
+  const preAccessible = preOpen || preDone || prePrep;
   const groupPhases = ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS'];
   const groupOpen = Boolean(active && groupPhases.includes(phase));
   const groupViewable = Boolean(active && ['B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase) && hasSnap && studentSnap.group?.myGroup);
@@ -336,9 +390,11 @@ function renderRoomMenuView() {
     ? '<span class="pill done">ส่งแล้ว</span>'
     : preOpen
       ? '<span class="pill open">เปิดอยู่</span>'
-      : active && ['PRE_CLOSED', 'DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase)
-        ? '<span class="pill closed">ปิดรับแล้ว</span>'
-        : '<span class="pill locked">ยังไม่เปิด</span>';
+      : prePrep
+        ? (hasSnap ? '<span class="pill done">เช็กชื่อแล้ว · รอเริ่ม</span>' : '<span class="pill open">เช็กชื่อรอเริ่ม</span>')
+        : active && ['PRE_CLOSED', 'DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase)
+          ? '<span class="pill closed">ปิดรับแล้ว</span>'
+          : '<span class="pill locked">ยังไม่เปิด</span>';
 
   const groupSub = !active ? 'ยังไม่เปิด' :
     phase === 'GROUP_REGISTER' ? 'เปิดลงทะเบียนกลุ่ม' :
@@ -378,7 +434,8 @@ function renderRoomMenuView() {
       <p class="muted" style="font-size:13px;margin-top:4px">${active ? `${esc(active.label)} · ${esc(ML_PHASE_META[phase]?.label || '')}` : 'ยังไม่มีรอบกิจกรรมที่เปิดสำหรับห้องนี้ กรุณารอสัญญาณจากครูผู้สอน'}</p>
     </div>
 
-    ${phase === 'B_PRACTICE' ? `<div class="inline-notice" style="margin-bottom:18px;font-size:13px"><strong>ช่วงฝึกประยุกต์ใช้ (ใบงาน B กระดาษ):</strong> พักการใช้งานมือถือ ทำใบงาน B บนกระดาษโดยปรึกษาเพื่อนได้ เมื่อส่งใบงาน B ให้ครูแล้วจึงเปิดเมนู <strong>Postcheck + Exit Ticket</strong></div>` : ''}
+    ${phase === 'PREP' ? `<div class="inline-notice" style="margin-bottom:18px;font-size:13px"><strong>เตรียมเริ่มกิจกรรมที่ 1:</strong> กดเมนู <strong>1. Precheck + Predict</strong> เพื่อพิมพ์รหัส 5 หลักเช็กชื่อรอไว้ก่อนได้เลย เมื่อครูกดเริ่มจับเวลาแบบทดสอบจะเปิดอัตโนมัติ</div>` : ''}
+    ${phase === 'B_PRACTICE' ? `<div class="inline-notice" style="margin-bottom:18px;font-size:13px"><strong>ช่วงที่ 6 · ฝึกประยุกต์ใช้ (ใบงาน B กระดาษ):</strong> พักการใช้งานมือถือ ลองตั้งต้นทำใบงาน B บนกระดาษโดยปรึกษาเพื่อนได้ (ที่เหลือเอาไปทำต่อส่งคาบหน้า) เมื่อครูให้สัญญาณจึงเปิดเมนู <strong>Postcheck + Exit Ticket</strong></div>` : ''}
 
     ${hasSnap ? `<div class="inline-notice" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <span>ผู้ใช้งานปัจจุบัน: <strong>${esc(studentSnap.student.displayFirst)} ${esc(studentSnap.student.displayLast)}</strong> (เลขที่ ${studentSnap.student.displayNo} · รหัส ${esc(studentSnap.student.studentId)})</span>
@@ -386,14 +443,14 @@ function renderRoomMenuView() {
     </div>` : ''}
 
     <div class="menu-grid" id="studentPrimaryMenus">
-      <button class="menu-card ${preOpen || preDone ? 'open' : 'locked'}" data-open-menu="pre" aria-disabled="${!(preOpen || preDone)}">
+      <button class="menu-card ${preAccessible ? 'open' : 'locked'}" data-open-menu="pre" aria-disabled="${!preAccessible}">
         <div class="menu-card-head">
           <span class="menu-icon">${icon('book')}</span>
           ${prePill}
         </div>
         <h2>1. Precheck + Predict</h2>
         <p>ตรวจสอบความรู้เดิม 3 ข้อ และคาดการณ์ก่อนทดลอง 1 ข้อ ส่งครั้งเดียวโดยไม่เฉลยระหว่างทำ</p>
-        <span class="menu-cta">${preDone ? 'ดูใบยืนยันการส่ง' : preOpen ? 'เข้าทำ Precheck + Predict' : 'รอครูเปิดกิจกรรม'} ${preOpen || preDone ? icon('arrow') : icon('lock')}</span>
+        <span class="menu-cta">${preDone ? 'ดูใบยืนยันการส่ง' : preOpen ? 'เข้าทำ Precheck + Predict' : prePrep ? (hasSnap ? 'เข้าหน้ารอเริ่มจับเวลา' : 'ยืนยันรหัส 5 หลัก รอครูเริ่ม') : 'รอครูเปิดกิจกรรม'} ${preAccessible ? icon('arrow') : icon('lock')}</span>
       </button>
 
       <button class="menu-card ${groupOpen || groupViewable ? 'open' : 'locked'}" data-open-menu="group" aria-disabled="${!(groupOpen || groupViewable)}">
@@ -412,8 +469,8 @@ function renderRoomMenuView() {
           ${postPill}
         </div>
         <h2>3. Postcheck + Exit Ticket</h2>
-        <p>ตรวจสอบความเข้าใจด้วยตนเองหลังส่งใบงาน B (4 ข้อสั้น + ประเมินตนเองและสะท้อนการเรียนรู้)</p>
-        <span class="menu-cta">${postDone ? 'ดูใบยืนยันการส่ง' : postOpen ? 'เข้าทำ Postcheck + Exit Ticket' : 'รอครูเปิดหลังส่งใบงาน B'} ${postOpen || postDone ? icon('arrow') : icon('lock')}</span>
+        <p>ตรวจสอบความเข้าใจด้วยตนเองหลังฝึกใบงาน B (4 ข้อสั้น + ประเมินตนเองและสะท้อนการเรียนรู้)</p>
+        <span class="menu-cta">${postDone ? 'ดูใบยืนยันการส่ง' : postOpen ? 'เข้าทำ Postcheck + Exit Ticket' : 'รอครูเปิดช่วงที่ 7'} ${postOpen || postDone ? icon('arrow') : icon('lock')}</span>
       </button>
     </div>
 
@@ -514,6 +571,23 @@ function renderPreView() {
     `;
   }
 
+  if (phase === 'PREP') {
+    const preMin = Math.max(1, Math.round((s.preDurationMs || 180000) / 60000));
+    return `
+      <section class="stage">
+        <div class="ready-orbit">${icon('check')}</div>
+        <h1>เช็กชื่อเรียบร้อยแล้ว · รอครูเริ่มจับเวลา</h1>
+        <p>เปิดหน้าจอนี้ค้างไว้ได้เลย เมื่อครูกดเริ่มจับเวลา <strong>Precheck + Predict (${preMin} นาที)</strong> แบบทดสอบ 4 ข้อจะแสดงขึ้นอัตโนมัติทันที</p>
+        <div class="student-tag">${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · รหัส ${esc(st.studentId)}</div>
+        <div class="btn-row" style="justify-content:center">
+          <button class="button primary" data-action="refresh">${icon('refresh')} อัปเดตสถานะตอนนี้</button>
+          <button class="button" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
+        </div>
+      </section>
+      ${footerHtml()}
+    `;
+  }
+
   if (phase !== 'PRE_OPEN' && !preDraft.pending) {
     return `
       <section class="stage">
@@ -544,8 +618,8 @@ function renderPreView() {
           <p>${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · <span id="preProgress">Precheck ${answeredCount}/3 ข้อ</span></p>
         </div>
         <div style="text-align:right">
-          <p>เวลาที่เหลือ</p>
-          <div class="timer" data-clock>${mlFormatClock(s.phaseDeadline, serverNow, s.preDurationMs)}</div>
+          <p data-clock-status>${mlTimerState(s, serverNow).visible ? (mlTimerState(s, serverNow).expired ? '⏰ หมดเวลา (รีบกดส่งก่อนครูปิด)' : mlTimerState(s, serverNow).paused ? '⏸ พักเวลาชั่วคราว' : 'เวลาที่เหลือ') : 'ยังไม่จับเวลา'}</p>
+          <div class="timer" data-clock data-timer-zone="${mlTimerState(s, serverNow).zone}">${mlFormatClock(s.phaseDeadline, serverNow, s.preDurationMs, s.timerPausedRemainingMs)}</div>
         </div>
       </div>
 
@@ -616,10 +690,10 @@ function renderGroupView() {
 
   const myGroup = gCtx.myGroup;
   const canRegister = ['GROUP_REGISTER', 'GROUP_UPLOAD'].includes(phase) && (!myGroup || myGroup.uploadStatus !== 'FINALIZED');
-  const teacherUnlockedEdit = phase === 'PEER_REVIEW' && Boolean(myGroup?.canEditUpload) && myGroup?.uploadStatus !== 'FINALIZED';
+  const teacherUnlockedEdit = phase !== 'GROUP_UPLOAD' && phase !== 'ARCHIVED' && Boolean(myGroup?.canEditUpload) && myGroup?.uploadStatus !== 'FINALIZED';
   const canUpload = (phase === 'GROUP_UPLOAD' && Boolean(myGroup)) || teacherUnlockedEdit;
   const canReview = phase === 'PEER_REVIEW' && Boolean(myGroup) && !teacherUnlockedEdit;
-  const canSeeFeedback = ['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase) && Boolean(myGroup);
+  const canSeeFeedback = ['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase) && Boolean(myGroup) && !teacherUnlockedEdit;
 
   // Initialize member list with self if empty
   if (!groupUi.members.length) {
@@ -686,7 +760,7 @@ function renderGroupView() {
 
         <h3 style="margin-top:18px">${lockedToOwnGroup ? 'เพิ่ม/นำออกสมาชิกด้วยรหัสนักเรียน 5 หลัก' : '2. เพิ่มสมาชิกด้วยรหัสนักเรียน 5 หลัก'}</h3>
         <form id="addMemberForm" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
-          <input class="field" id="peerMemberId" type="text" inputmode="numeric" pattern="\\d{5}" maxlength="5" placeholder="รหัสเพื่อน 5 หลัก เช่น 94202" style="flex:1;min-width:180px" required>
+          <input class="field" id="peerMemberId" type="text" inputmode="numeric" pattern="\\d{5}" maxlength="5" placeholder="รหัสเพื่อน 5 หลัก เช่น 00102" style="flex:1;min-width:180px" required>
           <button class="button" type="submit" id="addMemberBtn">${icon('plus')} ดึงชื่อจากทะเบียน</button>
         </form>
 
@@ -731,7 +805,11 @@ function renderGroupView() {
           ${phase === 'GROUP_UPLOAD' && !finalized && myGroup.isRepresentative ? `<button type="button" class="tiny" data-action="toggleEditGroupMembers">${icon('edit')} แก้ไขสมาชิกกลุ่ม</button>` : ''}
         </div>
 
-        ${teacherUnlockedEdit ? `
+        ${myGroup.teacherDeletedPage ? `
+          <div class="inline-notice warning" style="margin-top:14px">
+            <strong>ครูได้ลบภาพใบงาน A หน้า ${myGroup.teacherDeletedPage} ของกลุ่ม ${esc(myGroup.groupId)} เพื่อให้ถ่ายส่งใหม่</strong> — ภาพหน้า ${myGroup.teacherDeletedPage === 1 ? 2 : 1} ${myGroup.pagesUploaded[myGroup.teacherDeletedPage === 1 ? 1 : 0] ? 'ยังอยู่ครบตามเดิม' : 'ยังไม่ได้แนบ'} กรุณาถ่าย/เลือกภาพใหม่เฉพาะ <strong>หน้า ${myGroup.teacherDeletedPage}</strong> แล้วกดปุ่ม <strong>"ยืนยันส่งใบงาน A ทั้ง 2 หน้า"</strong> อีกครั้ง
+          </div>
+        ` : teacherUnlockedEdit ? `
           <div class="inline-notice warning" style="margin-top:14px">
             <strong>ครูปลดล็อกให้กลุ่ม ${esc(myGroup.groupId)} แก้ไขภาพใบงาน A ใหม่</strong> — สามารถลบภาพที่ไม่ชัดหรือส่งผิดหน้า แล้วอัปโหลดภาพใหม่ จากนั้นกดปุ่ม <strong>"ยืนยันส่งใบงาน A ทั้ง 2 หน้า"</strong> อีกครั้งเพื่อกลับเข้าสู่การประเมินเพื่อน
           </div>
@@ -818,21 +896,80 @@ function renderGroupView() {
       </div>
     `;
   } else if (canReview) {
-    // Section 3: Peer Assessment
+    // Section 3: Peer Assessment (+ optional extra group voting when teacher enables it)
     const peer = gCtx.assignedPeer;
     const submittedRev = gCtx.mySubmittedReview;
+    const extraTargets = gCtx.extraReviewTargets || [];
+    const extraSelected = extraTargets.find(t => t.groupId === groupUi.extraTargetGroupId) || null;
+    const extraSubmittedList = (gCtx.mySubmittedReviews || []).filter(r => !peer || r.toGroupId !== peer.targetGroupId);
     bodyHtml = `
       <div class="card-box" style="max-width:860px">
         <h1>ประเมินผลงานกลุ่มเพื่อน (${esc(myGroup.groupId)} → ${esc(peer?.targetGroupId || '—')})</h1>
-        <p>ดูผลงานใบงาน A ของกลุ่ม <strong>${esc(peer?.targetGroupId || '—')}</strong> ให้ดาวตามเกณฑ์เดียวกับใบประเมินกระดาษ (ภาคผนวก ซ) และระบุเหตุผล 1 ข้อ</p>
+        <p>ดูผลงานใบงาน A ของกลุ่ม <strong>${esc(peer?.targetGroupId || '—')}</strong> ลงคะแนนจริงบนใบกระดาษ (12 คะแนน) ควบคู่กับกดให้ 1–3 ดาวและเหตุผลทางฟิสิกส์ 1 ข้อในเว็บ</p>
 
         ${!peer ? `<div class="inline-notice warning">ยังไม่ได้รับมอบหมายกลุ่มเป้าหมาย กรุณาแจ้งครูผู้สอน</div>` : submittedRev ? `
           <div class="receipt" style="margin:18px 0;max-width:none">
-            <strong>ส่งผลการประเมินกลุ่ม ${esc(submittedRev.toGroupId)} เรียบร้อยแล้ว</strong><br>
+            <strong>ส่งผลการประเมินคู่หลัก (กลุ่ม ${esc(submittedRev.toGroupId)}) เรียบร้อยแล้ว</strong><br>
             ดาวที่ให้: ${'★'.repeat(submittedRev.stars)}${'☆'.repeat(3 - submittedRev.stars)} (${submittedRev.stars} ดาว)<br>
             เหตุผล: ${esc(submittedRev.comment)}<br>
             รหัสอ้างอิง: ${esc(submittedRev.receipt)}
           </div>
+          ${extraSubmittedList.length ? `
+            <div class="inline-notice" style="margin-bottom:14px">
+              <strong>โหวตดาวเพิ่มเติมที่ส่งแล้ว (${extraSubmittedList.length} กลุ่ม):</strong>
+              ${extraSubmittedList.map(r => `<div style="margin-top:4px">กลุ่ม ${esc(r.toGroupId)}: ${'★'.repeat(r.stars)} — "${esc(r.comment)}"</div>`).join('')}
+            </div>
+          ` : ''}
+          ${gCtx.optionalExtraReviews && extraTargets.length ? `
+            <div class="extra-review-box">
+              <h3>โหวตให้ดาวกลุ่มอื่นเพิ่มเติม (ครูเปิดใช้งาน)</h3>
+              <p class="muted" style="font-size:0.84rem;margin:4px 0 10px">เลือกดูผลงานกลุ่มอื่นที่ยังไม่ได้ประเมิน เพื่อมอบ 1–3 ดาวและเหตุผลทางฟิสิกส์เพิ่มเติม</p>
+              <div class="group-slot-grid">
+                ${extraTargets.map(t => `<button type="button" class="group-slot ${groupUi.extraTargetGroupId === t.groupId ? 'selected' : ''}" data-pick-extra-peer="${esc(t.groupId)}">
+                  <strong>${esc(t.groupId)}</strong>
+                  <small>${t.hasPage1 || t.hasPage2 ? 'มีภาพ 2 หน้า' : 'ใบงานกระดาษ'}</small>
+                </button>`).join('')}
+              </div>
+              ${extraSelected ? `
+                <div style="margin-top:14px">
+                  ${extraSelected.hasPage1 || extraSelected.hasPage2 ? `
+                    <div class="btn-row" style="margin-top:0;margin-bottom:12px">
+                      <button type="button" class="button" data-action="loadExtraPeerImages">${icon('eye')} โหลดภาพใบงานของกลุ่ม ${esc(extraSelected.groupId)}</button>
+                    </div>
+                    <div class="upload-grid">
+                      ${[0, 1].map(idx => `<div class="upload-slot">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                          <strong>ผลงานกลุ่ม ${esc(extraSelected.groupId)} · หน้า ${idx + 1}</strong>
+                          ${groupUi.extraPeerImages[idx] ? `<button type="button" class="tiny" data-zoom-extra-peer="${idx + 1}">🔍 ซูมดูภาพ</button>` : ''}
+                        </div>
+                        <div class="upload-preview-wrap">
+                          ${groupUi.extraPeerImages[idx] ? `<img src="${groupUi.extraPeerImages[idx]}" alt="ผลงานกลุ่มเพื่อนหน้า ${idx + 1}" data-zoom-extra-peer="${idx + 1}" title="แตะเพื่อขยายดูภาพ">` : `<span class="muted" style="font-size:12px">กดปุ่มด้านบนเพื่อเปิดดูภาพ</span>`}
+                        </div>
+                      </div>`).join('')}
+                    </div>
+                  ` : ''}
+                  <form id="extraPeerReviewForm" style="margin-top:14px">
+                    <div class="inline-notice" style="margin-bottom:10px">🔒 <strong>ป้องกันการกดดาวซ้ำ:</strong> 1 กลุ่มโหวตให้กลุ่มเป้าหมายแต่ละกลุ่มได้เพียง 1 ครั้งเท่านั้น</div>
+                    <label class="field-label">ให้ดาวกลุ่ม ${esc(extraSelected.groupId)} (1–3 ดาว)</label>
+                    <div class="star-picker">
+                      ${ML_STAR_RUBRIC.map(r => `
+                        <button type="button" class="star-btn ${groupUi.extraReviewStars === r.stars ? 'active' : ''}" data-pick-extra-stars="${r.stars}" ${submitting ? 'disabled' : ''}>
+                          <span class="star-icons">${'★'.repeat(r.stars)}</span>
+                          <strong>${r.title}</strong>
+                          <small style="text-align:center">${r.desc}</small>
+                        </button>
+                      `).join('')}
+                    </div>
+                    <label class="field-label" for="extraReviewComment">เหตุผลทางฟิสิกส์ 1 ข้อ</label>
+                    <textarea class="field" id="extraReviewComment" rows="2" maxlength="300" placeholder="ระบุเหตุผลทางฟิสิกส์สั้น ๆ" required>${esc(groupUi.extraReviewComment)}</textarea>
+                    <div class="btn-row">
+                      <button class="button primary" type="submit" id="submitExtraReviewBtn" ${submitting ? 'disabled' : ''}>${icon('send')} ส่งโหวตดาวให้กลุ่ม ${esc(extraSelected.groupId)}</button>
+                    </div>
+                  </form>
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
           <div class="btn-row"><button class="button primary" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button></div>
         ` : `
           <div style="margin:16px 0">
@@ -843,7 +980,10 @@ function renderGroupView() {
               </div>
               <div class="upload-grid">
                 ${[0, 1].map(idx => `<div class="upload-slot">
-                  <strong>ผลงานกลุ่ม ${esc(peer.targetGroupId)} · หน้า ${idx + 1}</strong>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                    <strong>ผลงานกลุ่ม ${esc(peer.targetGroupId)} · หน้า ${idx + 1}</strong>
+                    ${groupUi.peerImages[idx] ? `<button type="button" class="tiny" data-zoom-peer="${idx + 1}">🔍 ซูมดูภาพ</button>` : ''}
+                  </div>
                   <div class="upload-preview-wrap">
                     ${groupUi.peerImages[idx] ? `<img src="${groupUi.peerImages[idx]}" alt="ผลงานกลุ่มเพื่อนหน้า ${idx + 1}" data-zoom-peer="${idx + 1}" title="แตะเพื่อขยายดูภาพ">` : `<span class="muted" style="font-size:12px">กดปุ่มด้านบนเพื่อเปิดดูภาพ</span>`}
                   </div>
@@ -853,17 +993,18 @@ function renderGroupView() {
           </div>
 
           <form id="peerReviewForm">
-            <label class="field-label">ให้ดาวตามเกณฑ์ (ไม่คิดคะแนนเก็บ · ไม่จัดอันดับ)</label>
+            <div class="inline-notice" style="margin-bottom:10px">🔒 <strong>ป้องกันการกดดาวซ้ำ:</strong> แต่ละกลุ่มส่งผลโหวตดาวได้เพียง <strong>1 ครั้ง</strong> (หากเพื่อนร่วมกลุ่มกดส่งแล้ว ระบบจะไม่นับซ้ำ)</div>
+            <label class="field-label">โหวตมอบ 1–3 ดาว (กลุ่มดาวสูงสุดได้เป็นตัวแทนพรีเซนต์ · คะแนนจริงลงใบกระดาษ 12 คะแนน)</label>
             <div class="star-picker">
               ${ML_STAR_RUBRIC.map(r => `
-                <button type="button" class="star-btn ${groupUi.reviewStars === r.stars ? 'active' : ''}" data-pick-stars="${r.stars}">
+                <button type="button" class="star-btn ${groupUi.reviewStars === r.stars ? 'active' : ''}" data-pick-stars="${r.stars}" ${submitting ? 'disabled' : ''}>
                   <span class="star-icons">${'★'.repeat(r.stars)}</span>
                   <strong>${r.title}</strong>
                   <small style="text-align:center">${r.desc}</small>
                 </button>
               `).join('')}
             </div>
-            <label class="field-label" for="reviewComment">เหตุผลประกอบการให้ดาว 1 ข้อ (คัดข้อความเดียวกับใบประเมินกระดาษ)</label>
+            <label class="field-label" for="reviewComment">เหตุผลทางฟิสิกส์ประกอบการให้ดาว 1 ข้อ (คัดข้อความเดียวกับใบประเมินกระดาษ)</label>
             <textarea class="field" id="reviewComment" rows="3" maxlength="300" placeholder="เช่น คำนวณแขนโมเมนต์ถูกต้อง แต่อยากให้ระบุทิศการหมุนของน้ำหนักไม้เมตรให้ชัดขึ้น" required>${esc(groupUi.reviewComment)}</textarea>
             <div class="btn-row">
               <button class="button primary" type="submit" id="submitReviewBtn" ${submitting ? 'disabled' : ''}>${icon('send')} ส่งผลการประเมินกลุ่ม ${esc(peer.targetGroupId)}</button>
@@ -879,6 +1020,7 @@ function renderGroupView() {
       <div class="card-box" style="max-width:780px">
         <h1>ข้อเสนอแนะที่กลุ่ม ${esc(myGroup.groupId)} ได้รับ</h1>
         <p>อ่านข้อเสนอแนะจากเพื่อน แล้วปรับปรุงใบงาน A บนกระดาษจริงด้วย <strong>ปากกาต่างสี โดยไม่ลบคำตอบเดิม</strong></p>
+        ${myGroup.receipt ? `<div class="receipt" style="margin:14px 0 0;max-width:none"><strong>✓ ส่งใบงาน A ครบ 2 หน้าแล้ว</strong> · รหัสอ้างอิง: ${esc(myGroup.receipt)}</div>` : ''}
         ${fb.length ? fb.map(item => `
           <div class="feedback-card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
@@ -898,7 +1040,11 @@ function renderGroupView() {
   return `
     <div style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <button class="button" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
-      <span class="pill open">${esc(ML_PHASE_META[phase]?.short || phase)}</span>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <button class="button" data-action="refresh" style="min-height:38px;padding:6px 12px">${icon('refresh')} รีเฟรช</button>
+        ${ML_SOFT_TIMED_PHASES.includes(phase) && mlTimerState(s, serverNow).visible ? `<span class="pill warn" style="font-size:0.86rem">${mlTimerState(s, serverNow).paused ? '⏸ พักเวลา' : '⏱ เหลือเวลา'} <strong data-clock>${mlFormatClock(s.phaseDeadline, serverNow, ML_ACTIVITY_TIMER_DEFAULTS_MS[phase], s.timerPausedRemainingMs)}</strong></span>` : ''}
+        <span class="pill open">${esc(ML_PHASE_META[phase]?.short || phase)}</span>
+      </div>
     </div>
     ${bodyHtml}
     ${footerHtml()}
@@ -937,7 +1083,7 @@ function renderPostView() {
       <div class="card-box">
         <button class="button" data-action="goRoom" style="margin-bottom:14px">${icon('back')} กลับหน้าเมนู</button>
         <h1>ยืนยันข้อมูลก่อนทำ Postcheck + Exit Ticket</h1>
-        <p>ตรวจสอบว่าเป็นข้อมูลของตนเอง (ทำด้วยตนเองหลังส่งใบงาน B กระดาษ)</p>
+        <p>ตรวจสอบว่าเป็นข้อมูลของตนเอง (ทำด้วยตนเองเงียบ ๆ ในช่วงที่ 7 · 5 นาที)</p>
         <div class="id-summary-box">
           <div class="id-summary-row"><span>รหัสนักเรียน</span><strong>${esc(st.studentId)}</strong></div>
           <div class="id-summary-row"><span>ชื่อ–นามสกุล</span><strong>${esc(st.displayFirst)} ${esc(st.displayLast)}</strong></div>
@@ -982,8 +1128,8 @@ function renderPostView() {
           <p>${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · <span id="postProgress">ตอบแล้ว ${ansCount}/4 ข้อ</span></p>
         </div>
         <div style="text-align:right">
-          <p>เวลาที่เหลือ</p>
-          <div class="timer" data-clock>${mlFormatClock(s.phaseDeadline, serverNow, s.postDurationMs)}</div>
+          <p data-clock-status>${mlTimerState(s, serverNow).visible ? (mlTimerState(s, serverNow).expired ? '⏰ หมดเวลา (รีบกดส่งก่อนครูปิด)' : mlTimerState(s, serverNow).paused ? '⏸ พักเวลาชั่วคราว' : 'เวลาที่เหลือ') : 'ยังไม่จับเวลา'}</p>
+          <div class="timer" data-clock data-timer-zone="${mlTimerState(s, serverNow).zone}">${mlFormatClock(s.phaseDeadline, serverNow, s.postDurationMs, s.timerPausedRemainingMs)}</div>
         </div>
       </div>
 
@@ -1044,18 +1190,54 @@ function renderPostView() {
 // TEACHER CONTROL CENTER & SANITIZED PROJECTOR
 // ============================================================================
 
+function phaseNextButtonLabel(s) {
+  if (!s) return '';
+  const pMeta = ML_PHASE_META[s.phase] || {};
+  if (s.phase === 'PREP') {
+    const preMin = Math.max(1, Math.round((s.preDurationMs || 180000) / 60000));
+    return `เริ่มจับเวลา Precheck + Predict (${preMin} นาที)`;
+  }
+  if (s.phase === 'B_PRACTICE') {
+    const postMin = Math.max(1, Math.round((s.postDurationMs || 300000) / 60000));
+    return `เริ่มช่วง 7 Postcheck + Exit Ticket (${postMin} นาที)`;
+  }
+  return pMeta.nextLabel || '';
+}
+
+function buildTeacherLiveProgressText(d) {
+  const s = d.session;
+  const c = d.counts;
+  const sh = d.starHighlights;
+  const ph = s.phase;
+  if (ph === 'PREP') return `เช็กชื่อพร้อมแล้ว ${c.confirmedCount}/${c.rosterCount} คน`;
+  if (ph === 'PRE_OPEN' || ph === 'PRE_CLOSED' || ph === 'DEMO') return `ส่ง Precheck + Predict แล้ว ${c.preDigitalCount + c.prePaperCount}/${c.rosterCount} คน`;
+  if (ph === 'GROUP_REGISTER') return `ลงทะเบียนกลุ่มแล้ว ${c.groupsRegistered}/${s.groupCount} กลุ่ม`;
+  if (ph === 'GROUP_UPLOAD') return `ส่งภาพใบงาน A ครบ 2 หน้า ${c.groupsFinalized}/${s.groupCount} กลุ่ม`;
+  if (ph === 'PEER_REVIEW' || ph === 'GROUP_DISCUSS') {
+    let txt = `ส่งรีวิวแล้ว ${c.reviewsSubmitted}/${s.groupCount} คู่`;
+    if (sh?.effectivePresenterGroupId) txt += ` · ⭐ ตัวแทนพรีเซนต์: ${sh.effectivePresenterGroupId}`;
+    else if (sh?.topGroupIds?.length) txt += ` · ⭐ ดาวสูงสุด (${sh.maxStars}★): ${sh.topGroupIds.join(', ')}`;
+    return txt;
+  }
+  if (ph === 'B_PRACTICE') return s.phaseDeadline ? 'กำลังจับเวลาลองทำใบงาน B (ที่เหลือส่งคาบหน้า)' : 'ช่วงคุยเรื่องประแจ (ยังไม่จับเวลา)';
+  if (ph === 'POST_OPEN' || ph === 'POST_CLOSED' || ph === 'ARCHIVED') return `ส่ง Postcheck + Exit แล้ว ${c.postDigitalCount + c.postPaperCount}/${c.rosterCount} คน`;
+  return `ยืนยันตัวตนแล้ว ${c.confirmedCount}/${c.rosterCount} คน`;
+}
+
 function renderTeacherView() {
   const allSess = sessionsMeta?.sessions || [];
   const readyCount = sessionsMeta?.readyCount || 0;
   const maxSess = sessionsMeta?.maxSessions || 10;
+  const activeGuide = dashboard ? (ML_TEACHING_GUIDE[dashboard.session.phase] || null) : null;
 
   const headerControls = `
     <div class="page-heading">
       <div>
         <h1>ศูนย์ควบคุมครู · Moment Lab Classroom</h1>
-        <p>บริหารรอบกิจกรรม 1 คาบเรียน · ข้อมูลทั้งหมดตรวจสอบฝั่งเซิร์ฟเวอร์</p>
+        <p>บริหารรอบกิจกรรม 60 นาที · ระบบแนะนำแท็บและจอฉายให้อัตโนมัติตามช่วงการสอน</p>
       </div>
       <div class="actions">
+        ${btn('ผังสอน 60 นาที', 'openLessonMap', '', 'book')}
         ${btn('สร้างรอบใหม่', 'openCreateSession', 'primary', 'plus')}
         ${dashboard ? btn('จอฉาย (Projector)', 'openProjector', '', 'screen') : ''}
         ${btn('รีเฟรช', 'refresh', '', 'refresh')}
@@ -1070,9 +1252,10 @@ function renderTeacherView() {
         </select>
       </label>
       <div class="subtabs" style="margin:0">
-        ${[['overview', 'ภาพรวม & Precheck'], ['groups', 'งานกลุ่ม & ประเมินเพื่อน'], ['outcomes', 'Postcheck & เปรียบเทียบ'], ['roster', 'ทะเบียน & ส่งออก']].map(([id, lbl]) => `
-          <button class="subtab ${teacherTab === id ? 'active' : ''}" data-teacher-tab="${id}">${lbl}</button>
-        `).join('')}
+        ${[['overview', 'ภาพรวม & Precheck'], ['groups', 'งานกลุ่ม & ประเมินเพื่อน'], ['outcomes', 'Postcheck & เปรียบเทียบ'], ['roster', 'ทะเบียน & ส่งออก']].map(([id, lbl]) => {
+          const isRec = activeGuide && !dashboard?.session?.isArchived && activeGuide.tab === id;
+          return `<button class="subtab ${teacherTab === id ? 'active' : ''} ${isRec ? 'recommended' : ''}" data-teacher-tab="${id}">${lbl}${isRec ? '<span class="subtab-now-tag">ตอนนี้</span>' : ''}</button>`;
+        }).join('')}
       </div>
     </div>
   `;
@@ -1094,8 +1277,55 @@ function renderTeacherView() {
     const s = dashboard.session;
     const isArch = s.isArchived || !allSess.find(x => x.sessionId === s.sessionId)?.isActive;
     const pMeta = ML_PHASE_META[s.phase] || {};
+    const guide = ML_TEACHING_GUIDE[s.phase] || null;
     const stepList = ['PREP', 'PRE_OPEN', 'PRE_CLOSED', 'DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'];
     const curIdx = stepList.indexOf(s.phase);
+    const isHardTimed = s.phase === 'PRE_OPEN' || s.phase === 'POST_OPEN';
+    const isSoftTimed = ML_SOFT_TIMED_PHASES.includes(s.phase);
+    const isTimablePhase = isHardTimed || isSoftTimed;
+    const tState = mlTimerState(s, serverNow);
+    const hasTimerVisible = Boolean(isTimablePhase && tState.visible);
+    const hasRunningTimer = Boolean(isTimablePhase && tState.running);
+    const defaultPhaseMin = isHardTimed
+      ? Math.max(1, Math.round(((s.phase === 'PRE_OPEN' ? s.preDurationMs : s.postDurationMs) || 180000) / 60000))
+      : Math.round((ML_ACTIVITY_TIMER_DEFAULTS_MS[s.phase] || 180000) / 60000);
+    const nextBtnLabel = phaseNextButtonLabel(s);
+    const liveProgress = buildTeacherLiveProgressText(dashboard);
+    const sh = dashboard.starHighlights;
+    const quickProjTargetGroup = (s.phase === 'GROUP_DISCUSS' && (sh?.effectivePresenterGroupId || sh?.topGroupIds?.[0])) || '';
+    const quickProjLabel = guide?.projectorBtn
+      ? (quickProjTargetGroup && guide.projectorMode === 'GROUP' ? `ฉายผลงานกลุ่มพรีเซนต์ (${quickProjTargetGroup}) ปิดบังชื่อ` : guide.projectorBtn)
+      : '';
+
+    let timerBoxHtml = '';
+    if (hasTimerVisible) {
+      const fbMs = isHardTimed ? (s.phase === 'PRE_OPEN' ? s.preDurationMs : s.postDurationMs) : ML_ACTIVITY_TIMER_DEFAULTS_MS[s.phase];
+      timerBoxHtml = `
+        <div class="teacher-timer-box" data-timer-zone="${tState.zone}">
+          <div class="teacher-timer-label" data-clock-status>${esc(tState.expired ? '⏰ หมดเวลาแล้ว (ค้างไว้รอครูกดปิดเอง)' : tState.paused ? '⏸ พักเวลาชั่วคราว (กิจกรรมยังเปิดอยู่)' : 'เวลากระตุ้นกิจกรรม (ปิดรับเมื่อครูกดเอง)')}</div>
+          <div class="teacher-timer-val" data-clock data-timer-zone="${tState.zone}">${mlFormatClock(s.phaseDeadline, serverNow, fbMs, s.timerPausedRemainingMs)}</div>
+          ${!isArch ? `
+            <div class="teacher-timer-actions">
+              ${tState.paused
+                ? `<button class="tiny" data-timer-action="resume">▶ เดินต่อ</button>`
+                : `<button class="tiny" data-timer-action="pause">⏸ พักเวลา</button>`}
+              <button class="tiny" data-timer-action="extend">+1 นาที</button>
+              <button class="tiny" data-timer-action="start">↻ เริ่มใหม่</button>
+              <button class="tiny" data-action="openFullscreenClock">⛶ ฉายเต็มจอ</button>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    } else if (isTimablePhase && !isArch) {
+      timerBoxHtml = `
+        <div class="teacher-timer-box">
+          <div class="teacher-timer-label">${s.phase === 'B_PRACTICE' ? 'ช่วงคุยประแจ (ไม่จับเวลา)' : 'ยังไม่จับเวลา (กิจกรรมยังเปิดอยู่)'}</div>
+          <button class="button primary" data-timer-action="start" style="min-height:40px;margin-top:4px">${icon('clock')} ${s.phase === 'B_PRACTICE' ? 'เริ่มจับเวลาใบงาน B (3 นาที)' : `เริ่มจับเวลา (${defaultPhaseMin} นาที)`}</button>
+        </div>
+      `;
+    } else if (!isArch) {
+      timerBoxHtml = `<div class="teacher-timer-box"><span class="pill done">ไม่จับเวลา · คุย/สาธิตสบาย ๆ</span></div>`;
+    }
 
     bannerHtml = `
       <section class="teacher-topbar-card ${isArch ? 'archived-banner' : ''}">
@@ -1108,18 +1338,67 @@ function renderTeacherView() {
               ${s.joinPin ? `<span class="pill warn">PIN เข้าคาบ: ${esc(s.joinPin)}</span>` : ''}
             </div>
             <h2>${esc(s.label)} — ${esc(pMeta.label || s.phase)}</h2>
-            <p>ทะเบียน ${s.rosterCount} คน · ผู้มาเรียนจริงที่ครูยืนยัน: ${s.presentCount ?? 'ยังไม่ระบุ'} · เวอร์ชันโจทย์ ${esc(s.contentVersion)}</p>
+            <p>ทะเบียน ${s.rosterCount} คน · ผู้มาเรียนจริงที่ครูยืนยัน: ${s.presentCount ?? 'ยังไม่ระบุ'} · <strong>${esc(liveProgress)}</strong></p>
           </div>
-          <div style="text-align:right">
-            ${(s.phase === 'PRE_OPEN' || s.phase === 'POST_OPEN') ? `<div class="teacher-timer-label">เวลาที่เหลือ</div><div class="teacher-timer-val" data-clock>${mlFormatClock(s.phaseDeadline, serverNow, s.phase === 'PRE_OPEN' ? s.preDurationMs : s.postDurationMs)}</div>` : ''}
-          </div>
+          ${timerBoxHtml}
         </div>
-        <div class="phase-stepper">
+
+        ${guide ? `
+          <div class="guideline-strip" id="teacherGuidelineStrip" aria-label="แผนลำดับกิจกรรม 60 นาที">
+            ${ML_GUIDELINE_TIMELINE.map((st, idx) => {
+              const isCur = st.phase === s.phase;
+              const isDone = curIdx >= 0 && idx < curIdx;
+              const isNext = curIdx >= 0 && idx === curIdx + 1;
+              return `<div class="guide-step ${isCur ? 'current' : isDone ? 'done' : isNext ? 'next' : ''}">
+                <div class="guide-step-top">
+                  <span class="guide-step-num">${isDone ? '✓' : st.num}</span>
+                  <span class="guide-step-badge">${isCur ? '▶ ตอนนี้' : isNext ? 'ถัดไป →' : esc(st.time)}</span>
+                </div>
+                <strong class="guide-step-title">${esc(st.title)}</strong>
+                <small class="guide-step-sub">${esc(st.group)}</small>
+              </div>`;
+            }).join('')}
+          </div>
+
+          <div class="teacher-copilot-box" id="teacherCopilotBox">
+            <div class="copilot-head">
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <span class="pill live">📍 ตอนนี้ถึงกิจกรรมนี้</span>
+                <span class="pill open">${esc(guide.stage)}</span>
+                <strong>${esc(guide.title)}</strong>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                ${pMeta.next ? `<span class="pill test">⏭ ถัดไป: ${esc(ML_PHASE_META[pMeta.next]?.short || pMeta.next)}</span>` : ''}
+                <span class="pill ${hasRunningTimer ? 'warn' : 'test'}">${esc(guide.timing)}</span>
+              </div>
+            </div>
+            <div class="copilot-grid">
+              <div class="copilot-cell"><small>นักเรียนใช้หน้าไหน</small><strong>${esc(guide.studentMenu)}</strong></div>
+              <div class="copilot-cell">
+                <small>ครูควรดูหน้าไหนตอนนี้</small>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <strong>แท็บ “${esc(guide.tabLabel)}”</strong>
+                  ${teacherTab !== guide.tab ? `<button class="tiny" data-teacher-tab="${esc(guide.tab)}">ไปแท็บนี้ทันที →</button>` : `<span class="copilot-here">✓ อยู่หน้านี้แล้ว</span>`}
+                </div>
+              </div>
+              <div class="copilot-cell"><small>ความคืบหน้าสด</small><strong>${esc(liveProgress)}</strong></div>
+            </div>
+            ${guide.steps?.length ? `
+              <ol class="copilot-steps">
+                ${guide.steps.map(stepTxt => `<li>${esc(stepTxt)}</li>`).join('')}
+              </ol>
+            ` : ''}
+            <p class="copilot-cue"><strong>บทพูด/ทริคครูตอนนี้:</strong> ${esc(guide.cue)}</p>
+          </div>
+        ` : ''}
+
+        <div class="phase-stepper" style="display:none">
           ${stepList.map((ph, idx) => `<span class="phase-chip ${idx === curIdx ? 'current' : idx < curIdx ? 'done' : ''}">${esc(ML_PHASE_META[ph]?.short || ph)}</span>`).join('')}
         </div>
         ${!isArch ? `
           <div class="btn-row" style="margin-top:10px">
-            ${pMeta.next ? `<button class="button lime" data-next-phase="${pMeta.next}" data-need-confirm="${pMeta.confirm ? '1' : '0'}">${icon('play')} ${esc(pMeta.nextLabel)}</button>` : ''}
+            ${pMeta.next ? `<button class="button lime" data-next-phase="${pMeta.next}" data-need-confirm="${pMeta.confirm ? '1' : '0'}">${icon('play')} ${esc(nextBtnLabel)}</button>` : ''}
+            ${guide?.projectorMode ? `<button class="button" data-quick-projector="${esc(guide.projectorMode)}" ${quickProjTargetGroup ? `data-quick-proj-group="${esc(quickProjTargetGroup)}"` : ''}>${icon('screen')} ${esc(quickProjLabel)}</button>` : ''}
             ${s.phase === 'PRE_OPEN' && s.splitPredictGate && !s.predictUnlocked ? `<button class="button" data-action="unlockPredictQ4">${icon('lock')} ปลดล็อกข้อ 4 (Predict)</button>` : ''}
             ${s.phase === 'PRE_CLOSED' ? `<button class="button ghost" data-next-phase="GROUP_REGISTER" data-need-confirm="0">ข้ามไปลงทะเบียนกลุ่ม</button>` : ''}
             <button class="button ghost" data-action="openPresentModal">${icon('users')} ระบุจำนวนมาเรียนจริง</button>
@@ -1204,7 +1483,10 @@ function renderTeacherOverviewTab() {
             <div class="sim-controls">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
                 <strong>แบบจำลองคานทางทฤษฎี · เลื่อนตำแหน่งตุ้ม 50 g: <span id="simValText">${simRightPosCm} cm</span></strong>
-                <button class="button" data-action="resetSim" style="min-height:36px">รีเซ็ตไปค่าโจทย์ (${spec?.expectedPosCm} cm)</button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="button ghost" data-sim-preset="${Math.max(55, (spec?.expectedPosCm || 70) - 5)}" style="min-height:36px">ลองวาง ${Math.max(55, (spec?.expectedPosCm || 70) - 5)} cm (เอียง)</button>
+                  <button class="button" data-action="resetSim" style="min-height:36px">วางค่าสมดุล (${spec?.expectedPosCm} cm)</button>
+                </div>
               </div>
               <div class="sim-slider-row">
                 <button type="button" class="button sim-step-btn" data-sim-step="-1" aria-label="ลดตำแหน่ง 1 เซนติเมตร">−1</button>
@@ -1248,6 +1530,7 @@ function renderTeacherOverviewTab() {
                         ${!s.isArchived ? `
                           <button class="tiny" data-reset-claim="${esc(st.studentId)}">รีเซ็ตเครื่อง</button><br>
                           <button class="tiny" data-paper-student="${esc(st.studentId)}">บันทึกกระดาษ</button><br>
+                          ${st.preReceipt ? `<button class="tiny danger-link" data-delete-submission="${esc(st.studentId)}" data-delete-target="pre">ลบคำตอบ Pre</button><br>` : ''}
                         ` : ''}
                         <button class="tiny" data-intervene-student="${esc(st.studentId)}">บันทึกช่วยเหลือ</button>
                       </td>
@@ -1266,6 +1549,7 @@ function renderTeacherOverviewTab() {
 function renderTeacherGroupsTab() {
   const d = dashboard;
   const s = d.session;
+  const sh = d.starHighlights || { maxStars: 0, topGroupIds: [], isTie: false, presenterGroupId: null, effectivePresenterGroupId: null, totalReviewsSubmitted: 0, byGroup: [] };
   const uploadStatusLabels = {
     FINALIZED: 'ส่งครบ 2 หน้าแล้ว',
     STAGED_BOTH: 'แนบครบ รอยืนยัน',
@@ -1273,7 +1557,72 @@ function renderTeacherGroupsTab() {
     PAPER_FALLBACK: 'ส่งกระดาษจริง',
     EMPTY: 'ยังไม่แนบภาพ'
   };
+  const activePresenter = sh.effectivePresenterGroupId;
   return `
+    <section class="panel presenter-panel" style="margin-bottom:18px" id="presenterSummaryPanel">
+      <div class="panel-header">
+        <div>
+          <h2>🏆 กระดานงานกลุ่มทั้ง ${s.groupCount} ทีม & ดาวออร่าสด (ช่วงที่ 4.2–5)</h2>
+          <p>ส่งภาพครบ ${d.counts.groupsFinalized}/${s.groupCount} กลุ่ม · โหวตดาวแล้ว ${sh.totalReviewsSubmitted}/${s.groupCount} คู่ · ล็อกระบบห้ามกดดาวซ้ำ · กดปุ่มแสดง 2 ใบงานเต็มจอได้ทันที</p>
+        </div>
+        <div class="actions">
+          <button class="button" data-action="refreshBoard">${icon('refresh')} รีเฟรชยอด ${s.groupCount} ทีม</button>
+          <button class="button" data-action="openProjectorBoard">${icon('screen')} ฉายบอร์ด ${s.groupCount} ทีมขึ้นจอ</button>
+          ${!s.isArchived && sh.topGroupIds.length > 1 ? `<button class="button" data-action="pickRandomTopGroup">🎲 สุ่มจากกลุ่มดาวสูงสุด</button>` : ''}
+          ${activePresenter ? `<button class="button primary" data-present-group="${esc(activePresenter)}">${icon('screen')} ฉายกลุ่ม ${esc(activePresenter)} พรีเซนต์</button>` : ''}
+        </div>
+      </div>
+      <div class="panel-body">
+        ${sh.maxStars > 0 ? `
+          <div class="inline-notice aura-banner" style="margin-bottom:14px">
+            ${sh.presenterGroupId
+              ? `<strong>👑 ตัวแทนพรีเซนต์ที่ครูเลือกไว้: กลุ่ม ${esc(sh.presenterGroupId)}</strong> ${sh.topGroupIds.length ? `(กลุ่มดาวออร่าสูงสุด ${sh.maxStars} ดาว: ${esc(sh.topGroupIds.join(', '))})` : ''}`
+              : sh.isTie
+                ? `<strong>👑 ดาวออร่าสูงสุด (${sh.maxStars} ดาว) เสมอกัน ${sh.topGroupIds.length} กลุ่ม: ${esc(sh.topGroupIds.join(', '))}</strong> — กดปุ่ม “แสดง 2 ใบงานเต็มจอ” บนการ์ดกลุ่ม หรือกด “สุ่มจากกลุ่มดาวสูงสุด” ได้เลย`
+                : `<strong>👑 กลุ่มดาวออร่าสูงสุดตอนนี้: กลุ่ม ${esc(sh.topGroupIds[0])} (${sh.maxStars} ดาว)</strong> — พร้อมกด “แสดง 2 ใบงานเต็มจอ (ซ้าย–ขวา)” เพื่อให้นักเรียนพรีเซนต์ได้ทันที!`}
+          </div>
+        ` : `<div class="inline-notice" style="margin-bottom:14px">คอยกดปุ่ม <strong>“รีเฟรชยอด ${s.groupCount} ทีม”</strong> เพื่อดูความคืบหน้าการอัปโหลดและจำนวนดาวสด · กลุ่มที่ได้ดาวสูงสุด ณ ตอนนั้นจะเปล่ง <strong>แสงออร่าสีทอง 👑</strong> รอบการ์ดอัตโนมัติ (แต่ละกลุ่มกดดาวได้ 1 ครั้ง ห้ามกดซ้ำ)</div>`}
+
+        <div class="team-board-grid">
+          ${d.groups.map(g => {
+            const isTop = sh.maxStars > 0 && g.receivedStarsTotal === sh.maxStars && g.receivedReviewsCount > 0;
+            const isChosen = activePresenter === g.groupId;
+            const hasAnyPage = Boolean(g.pagesUploaded[0] || g.pagesUploaded[1]);
+            const upLabel = uploadStatusLabels[g.uploadStatus] || g.uploadStatus;
+            const upPillCls = g.uploadStatus === 'FINALIZED' ? 'done' : g.uploadStatus === 'PAPER_FALLBACK' ? 'test' : (hasAnyPage ? 'warn' : 'locked');
+            return `<article class="team-card ${isTop ? 'aura-leader' : ''} ${isChosen ? 'is-chosen' : ''} ${hasAnyPage ? 'has-work' : ''}">
+              ${isTop ? `<div class="aura-crown-ribbon">👑 ดาวสูงสุดตอนนี้!</div>` : ''}
+              <div class="team-card-head">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <strong class="team-card-id">${esc(g.groupId)}</strong>
+                  ${isChosen ? `<span class="pill open">⭐ พรีเซนต์</span>` : ''}
+                </div>
+                <span class="team-star-pill ${g.receivedStarsTotal > 0 ? 'lit' : ''}">★ ${g.receivedStarsTotal || 0}</span>
+              </div>
+              <div class="team-card-meta">
+                <span class="pill ${upPillCls}">${esc(upLabel)}</span>
+                <div class="team-page-chips">
+                  ${[1, 2].map(pg => g.pagesUploaded[pg - 1]
+                    ? `<span class="page-chip ok">หน้า ${pg} ✓ ${!s.isArchived ? `<button type="button" class="page-del-x" data-quick-delete-group="${esc(g.groupId)}" data-quick-delete-page="${pg}" title="ลบภาพหน้า ${pg} ให้กลุ่ม ${esc(g.groupId)} ส่งใหม่">ลบ</button>` : ''}</span>`
+                    : `<span class="page-chip">หน้า ${pg} —</span>`).join('')}
+                </div>
+              </div>
+              <div class="team-card-stats">
+                <span>ได้รับ <strong>${g.receivedReviewsCount}</strong> รีวิว</span>
+                <span class="${g.givenReviewsCount > 0 ? 'vote-done-tag' : 'muted'}">${g.givenReviewsCount > 0 ? 'โหวตแล้ว ✓' : 'รอโหวต'}</span>
+              </div>
+              <div class="team-card-actions">
+                ${hasAnyPage
+                  ? `<button type="button" class="button primary team-split-btn" data-present-split="${esc(g.groupId)}">${icon('screen')} แสดง 2 ใบงานเต็มจอ</button>`
+                  : `<span class="team-wait-tag">รออัปโหลดใบงาน A</span>`}
+                ${!s.isArchived ? `<button type="button" class="tiny team-pres-btn" data-set-presenter="${esc(g.groupId)}">${isChosen ? '✓ เลือกพรีเซนต์แล้ว' : '⭐ ตั้งพรีเซนต์'}</button>` : ''}
+              </div>
+            </article>`;
+          }).join('')}
+        </div>
+      </div>
+    </section>
+
     <section class="panel" style="margin-bottom:18px">
       <div class="panel-header">
         <div><h2>บริหารงานกลุ่มใบงาน A และการประเมินเพื่อน</h2><p>กลุ่มเป้าหมาย ${s.groupCount} กลุ่ม · วงรอบประเมินเริ่มต้น G01→G02 ... G${String(s.groupCount).padStart(2, '0')}→G01</p></div>
@@ -1287,11 +1636,14 @@ function renderTeacherGroupsTab() {
       <div class="panel-body">
         <div class="data-table-wrap">
           <table class="data-table">
-            <thead><tr><th>กลุ่ม</th><th>สมาชิก</th><th>อัปโหลดใบงาน A</th><th>คู่ประเมิน / รีวิว</th><th>จัดการ</th></tr></thead>
+            <thead><tr><th>กลุ่ม</th><th>สมาชิก</th><th>อัปโหลดใบงาน A</th><th>คู่ประเมิน / ดาวที่ได้รับ</th><th>จัดการ</th></tr></thead>
             <tbody>
               ${d.groups.map(g => `
                 <tr>
-                  <td><strong>${esc(g.groupId)}</strong></td>
+                  <td>
+                    <strong>${esc(g.groupId)}</strong>
+                    ${activePresenter === g.groupId ? `<div style="margin-top:4px"><span class="pill open">⭐ พรีเซนต์</span></div>` : ''}
+                  </td>
                   <td>
                     ${g.members.length ? g.members.map(m => `${esc(m.displayFirst)} (${m.displayNo})${m.isRepresentative ? ' ★' : ''}`).join('<br>') : '<span class="muted">ยังไม่ลงทะเบียน</span>'}
                   </td>
@@ -1303,14 +1655,15 @@ function renderTeacherGroupsTab() {
                   </td>
                   <td>
                     <div>ประเมิน → <strong>${esc(g.targetGroupId || 'ไม่ระบุ')}</strong></div>
-                    <div class="muted" style="font-size:11px">ส่งรีวิว: ${g.givenReviewsCount} · ได้รับรีวิว: ${g.receivedReviewsCount}</div>
-                    ${g.receivedReviews.map(r => `<div style="font-size:11px;margin-top:3px">จาก ${esc(r.fromGroupId)}: ${'★'.repeat(r.stars)} "${esc(r.comment)}"</div>`).join('')}
+                    <div class="muted" style="font-size:11px">ส่งรีวิว: ${g.givenReviewsCount} · ได้รับ: ${g.receivedReviewsCount} รีวิว (${g.receivedStarsTotal || 0} ดาว)</div>
+                    ${g.receivedReviews.map(r => `<div style="font-size:11px;margin-top:3px">จาก ${esc(r.fromGroupId)}: ${'★'.repeat(r.stars)} "${esc(r.comment)}" ${!s.isArchived ? `<button type="button" class="tiny danger-link" data-delete-review="${esc(r.reviewId)}" style="margin-left:4px">ลบดาว</button>` : ''}</div>`).join('')}
                   </td>
                   <td>
                     <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-start">
-                      ${(g.pagesUploaded[0] || g.pagesUploaded[1] || (!s.isArchived && ['GROUP_UPLOAD', 'PEER_REVIEW'].includes(s.phase) && g.members.length)) ? `<button class="tiny" data-view-group-img="${esc(g.groupId)}">${!s.isArchived && ['GROUP_UPLOAD', 'PEER_REVIEW'].includes(s.phase) ? 'ดู / แก้ไขภาพใบงาน' : 'ดูภาพใบงาน'}</button>` : ''}
+                      ${!s.isArchived ? `<button class="tiny" data-edit-group-members="${esc(g.groupId)}">แก้ไขสมาชิกกลุ่ม</button>` : ''}
+                      ${(g.pagesUploaded[0] || g.pagesUploaded[1] || (!s.isArchived && g.members.length)) ? `<button class="tiny" data-view-group-img="${esc(g.groupId)}">${!s.isArchived ? 'ดู / ลบ / แก้ไขภาพใบงาน' : 'ดูภาพใบงาน'}</button>` : ''}
                       ${(g.pagesUploaded[0] || g.pagesUploaded[1]) ? `<button class="tiny" data-project-group="${esc(g.groupId)}">เลือกฉายบน Projector</button>` : ''}
-                      ${!s.isArchived && ['GROUP_UPLOAD', 'PEER_REVIEW'].includes(s.phase) && (g.uploadStatus === 'FINALIZED' || g.uploadStatus === 'PAPER_FALLBACK') ? `<button class="tiny" data-teacher-reopen-group="${esc(g.groupId)}">ปลดล็อกให้แก้ไขภาพ</button>` : ''}
+                      ${!s.isArchived && (g.uploadStatus === 'FINALIZED' || g.uploadStatus === 'PAPER_FALLBACK') ? `<button class="tiny" data-teacher-reopen-group="${esc(g.groupId)}">ปลดล็อกให้แก้ไขภาพ</button>` : ''}
                       ${!s.isArchived ? `
                         <button class="tiny" data-group-paper="${esc(g.groupId)}">บันทึกส่งกระดาษ</button>
                         <button class="tiny" data-paper-review="${esc(g.groupId)}">บันทึกการประเมินกระดาษ</button>
@@ -1393,7 +1746,7 @@ function renderTeacherOutcomesTab() {
           <div style="display:grid;gap:8px;margin-top:10px">
             ${d.students.filter(st => st.nextStep).map(st => {
               const saLabel = { INDEPENDENT: 'ทำได้ด้วยตนเอง', PARTIAL: 'เข้าใจบางส่วน', NEED_HELP: 'ต้องการคำแนะนำเพิ่มเติม' }[st.selfAssess] || st.selfAssess || '';
-              return `<div class="member-chip"><span><strong>${esc(st.displayFirst)} (${st.rosterNo}):</strong> ${esc(st.nextStep)}</span><small class="muted" style="white-space:nowrap">${esc(saLabel)}</small></div>`;
+              return `<div class="member-chip"><span><strong>${esc(st.displayFirst)} (${st.rosterNo}):</strong> ${esc(st.nextStep)}</span><div style="display:flex;align-items:center;gap:8px;flex-shrink:0"><small class="muted" style="white-space:nowrap">${esc(saLabel)}</small>${!s.isArchived && st.postReceipt ? `<button type="button" class="tiny danger-link" data-delete-submission="${esc(st.studentId)}" data-delete-target="post">ลบ Post</button>` : ''}</div></div>`;
             }).join('') || '<p class="muted" style="font-size:12px">ยังไม่มีข้อความสะท้อนผล</p>'}
           </div>
         </div>
@@ -1492,7 +1845,10 @@ function renderProjectorView() {
             <div class="sim-controls proj-sim-box">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
                 <strong>แบบจำลองคานทางทฤษฎี · ตำแหน่งตุ้ม 50 g: ${simRightPosCm} cm</strong>
-                <button class="button ghost" data-action="resetSim" style="min-height:36px">รีเซ็ตไปค่าโจทย์ (${p.predictExpectedPosCm} cm)</button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="button ghost" data-sim-preset="${Math.max(55, (p.predictExpectedPosCm || 70) - 5)}" style="min-height:36px">ลองวาง ${Math.max(55, (p.predictExpectedPosCm || 70) - 5)} cm (เอียง)</button>
+                  <button class="button ghost" data-action="resetSim" style="min-height:36px">วางค่าสมดุล (${p.predictExpectedPosCm} cm)</button>
+                </div>
               </div>
               <div class="sim-slider-row">
                 <button type="button" class="button ghost sim-step-btn" data-sim-step="-1" aria-label="ลดตำแหน่ง 1 เซนติเมตร">−1</button>
@@ -1546,40 +1902,263 @@ function renderProjectorView() {
     ` : `<p class="subline">${mode === 'PRE_DIST' ? 'รอปิดรับ Precheck ก่อนจึงจะแสดงภาพรวม' : 'การฉายสรุป Postcheck ปิดอยู่ตามค่าเริ่มต้น (ไม่ประกาศคะแนนในคาบ)'}</p>`;
   } else if (mode === 'GROUP') {
     const sel = p.selectedGroup;
+    const sh = p.starHighlights || {};
+    const tState = mlTimerState(s, serverNow);
+    const showMiniClock = ML_SOFT_TIMED_PHASES.includes(s.phase) && tState.visible;
+    const uploadShortMap = {
+      FINALIZED: 'ส่งครบ 2 หน้า',
+      STAGED_BOTH: 'แนบครบ รอยืนยัน',
+      PARTIAL: 'แนบแล้ว 1 หน้า',
+      PAPER_FALLBACK: 'ใบงานกระดาษ',
+      EMPTY: 'รอส่งภาพ'
+    };
+    const selIsTop = Boolean(sel && sh.maxStars > 0 && sel.receivedStarsTotal === sh.maxStars && sel.receivedReviewsCount > 0);
     stageHtml = `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px">
-        <div class="projection-tabs">
-          ${p.groupSummary.map(g => `<button class="button ${sel?.groupId === g.groupId ? 'active' : 'ghost'}" data-proj-group="${esc(g.groupId)}">${esc(g.groupId)} (${g.receivedReviewsCount} รีวิว)</button>`).join('')}
+      <div class="proj-board-header">
+        <div>
+          <h2 class="proj-accent-title" style="margin:0">🏆 กระดานงานกลุ่มทั้ง ${p.groupSummary.length} ทีม & ดาวออร่าสด</h2>
+          <p class="muted" style="margin:4px 0 0;font-size:0.88rem">ส่งภาพครบ ${p.counts.groupsUploadedCount}/${p.counts.groupCount} กลุ่ม · โหวตดาวแล้ว ${p.counts.reviewsSubmittedCount}/${p.counts.groupCount} คู่ · ปลอดข้อมูลส่วนบุคคล</p>
         </div>
-        <button class="button ${s.projectorMaskHeader ? 'lime' : 'ghost'}" data-action="toggleProjMask">${s.projectorMaskHeader ? 'ปิดแถบชื่อบนหัวกระดาษ: เปิด' : 'ปิดแถบชื่อบนหัวกระดาษ: ปิด'}</button>
+        <div class="proj-board-controls">
+          ${showMiniClock ? `
+            <span class="proj-mini-clock" data-timer-zone="${tState.zone}">
+              ⏱ <strong data-clock data-timer-zone="${tState.zone}">${mlFormatClock(s.phaseDeadline, serverNow, ML_ACTIVITY_TIMER_DEFAULTS_MS[s.phase], s.timerPausedRemainingMs)}</strong>
+            </span>
+            <button class="button ghost" data-action="openFullscreenClock">⛶ นาฬิกาเต็มจอ</button>
+          ` : ''}
+          <button class="button" data-action="refreshBoard">${icon('refresh')} รีเฟรช ${p.groupSummary.length} ทีม</button>
+          <button class="button ${s.projectorMaskHeader ? 'lime' : 'ghost'}" data-action="toggleProjMask">${s.projectorMaskHeader ? 'ปิดแถบชื่อบนหัวกระดาษ: เปิด' : 'ปิดแถบชื่อบนหัวกระดาษ: ปิด'}</button>
+        </div>
       </div>
+
+      <div class="team-board-grid proj-team-board" id="projectorTeamBoard">
+        ${p.groupSummary.map(g => {
+          const isTop = sh.maxStars > 0 && g.receivedStarsTotal === sh.maxStars && g.receivedReviewsCount > 0;
+          const isPres = sh.effectivePresenterGroupId === g.groupId;
+          const isSel = sel?.groupId === g.groupId;
+          const hasAnyPage = Boolean(g.hasPage1 || g.hasPage2);
+          const upPillCls = g.uploadStatus === 'FINALIZED' ? 'done' : g.uploadStatus === 'PAPER_FALLBACK' ? 'test' : (hasAnyPage ? 'warn' : 'locked');
+          return `<article class="team-card proj-team-card ${isTop ? 'aura-leader' : ''} ${isSel ? 'is-selected' : ''} ${hasAnyPage ? 'has-work' : ''}">
+            ${isTop ? `<div class="aura-crown-ribbon">👑 ดาวสูงสุดตอนนี้!</div>` : ''}
+            <div class="team-card-head">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <strong class="team-card-id">${esc(g.groupId)}</strong>
+                ${isPres ? `<span class="pill open">⭐ พรีเซนต์</span>` : ''}
+              </div>
+              <span class="team-star-pill ${g.receivedStarsTotal > 0 ? 'lit' : ''}">★ ${g.receivedStarsTotal || 0} ดาว</span>
+            </div>
+            <div class="team-card-meta">
+              <span class="pill ${upPillCls}">${esc(uploadShortMap[g.uploadStatus] || g.uploadStatus)}</span>
+              <span class="team-pages-pill">หน้า 1: ${g.hasPage1 ? '✓' : '—'} · หน้า 2: ${g.hasPage2 ? '✓' : '—'}</span>
+            </div>
+            <div class="team-card-stats">
+              <span>${g.receivedReviewsCount} รีวิว</span>
+              <span class="${g.givenReviewsCount > 0 ? 'vote-done-tag' : 'muted'}">${g.givenReviewsCount > 0 ? 'โหวตแล้ว ✓' : 'รอโหวต'}</span>
+            </div>
+            <div class="team-card-actions">
+              ${hasAnyPage
+                ? `<button type="button" class="button primary team-split-btn" data-open-split-group="${esc(g.groupId)}">${icon('screen')} แสดง 2 ใบงานเต็มจอ</button>`
+                : `<span class="team-wait-tag">รอส่งภาพใบงาน</span>`}
+              <button type="button" class="button ${isSel ? 'active' : 'ghost'} team-preview-btn" data-proj-group="${esc(g.groupId)}">${isSel ? 'กำลังดู' : 'ดูตัวอย่าง'}</button>
+            </div>
+          </article>`;
+        }).join('')}
+      </div>
+
       ${sel ? `
-        <h2 class="proj-accent-title">ผลงานใบงาน A · กลุ่ม ${esc(sel.groupId)} (ได้รับ ${sel.receivedReviewsCount} ข้อเสนอแนะ · ไม่จัดอันดับดาว)</h2>
+        <div class="proj-selected-head">
+          <h2 class="proj-accent-title" style="margin:0">ผลงานใบงาน A · กลุ่ม ${esc(sel.groupId)} ${selIsTop ? '👑' : ''} ${sel.receivedStarsTotal ? `(★ ${sel.receivedStarsTotal} ดาว · ${sel.receivedReviewsCount} ข้อเสนอแนะ)` : `(ได้รับ ${sel.receivedReviewsCount} ข้อเสนอแนะ)`} · ปิดบังชื่อสมาชิก</h2>
+          <button class="button primary" data-action="toggleSplitFullscreen">${icon('screen')} ขยาย 2 ใบงานเต็มจอ (ซ้าย–ขวา)</button>
+        </div>
         <div class="projection-group-grid">
           ${[1, 2].map(pg => `<div class="upload-slot proj-group-slot">
-            <strong class="proj-group-slot-title">หน้า ${pg}</strong>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong class="proj-group-slot-title">ใบงาน A · หน้า ${pg}</strong>
+              <div style="display:flex;gap:8px;align-items:center">
+                ${projectorImages['page' + pg] ? `<button type="button" class="tiny" data-proj-zoom-page="${pg}">🔍 ซูมหน้า ${pg}</button>` : ''}
+                ${!s.isArchived && projectorImages['page' + pg] ? `<button type="button" class="tiny danger-link" data-quick-delete-group="${esc(sel.groupId)}" data-quick-delete-page="${pg}">ลบหน้า ${pg}</button>` : ''}
+              </div>
+            </div>
             <div class="upload-preview-wrap proj-group-preview" style="min-height:240px">
-              ${projectorImages['page' + pg] ? `<img src="${projectorImages['page' + pg]}" alt="ผลงานกลุ่ม ${esc(sel.groupId)} หน้า ${pg}">${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}` : '<span class="muted">กำลังโหลดภาพหรือยังไม่มีภาพ...</span>'}
+              ${projectorImages['page' + pg]
+                ? `<img src="${projectorImages['page' + pg]}" alt="ผลงานกลุ่ม ${esc(sel.groupId)} หน้า ${pg}" data-proj-zoom-page="${pg}" title="แตะเพื่อซูมขยาย" style="cursor:zoom-in">${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}`
+                : `<span class="muted">${projectorImages.loading ? 'กำลังโหลดภาพใบงาน...' : 'ยังไม่มีภาพสำหรับหน้านี้'}</span>`}
             </div>
           </div>`).join('')}
         </div>
-      ` : '<p class="subline">เลือกกลุ่มด้านบนเพื่อฉายผลงานร่วมกันอภิปราย</p>'}
+      ` : '<p class="subline" style="margin-top:12px">กดปุ่ม “แสดง 2 ใบงานเต็มจอ” บนการ์ดกลุ่มใดก็ได้เพื่อฉายใบงานทั้ง 2 หน้าซ้าย–ขวาเต็มจอ</p>'}
+
+      ${projectorSplitFull && sel ? `
+        <div class="ws-fullscreen-overlay" id="wsFullscreenOverlay">
+          <div class="ws-fs-bar">
+            <div class="ws-fs-title">
+              <span class="pill ${selIsTop ? 'warn' : 'open'}" style="font-size:0.95rem;padding:6px 14px">${selIsTop ? '👑 ' : ''}กลุ่ม ${esc(sel.groupId)} · ★ ${sel.receivedStarsTotal || 0} ดาว</span>
+              <div class="ws-fs-switcher">
+                ${p.groupSummary.map(g => {
+                  const gTop = sh.maxStars > 0 && g.receivedStarsTotal === sh.maxStars && g.receivedReviewsCount > 0;
+                  const gReady = Boolean(g.hasPage1 || g.hasPage2);
+                  return `<button type="button" class="ws-switch-chip ${sel.groupId === g.groupId ? 'active' : ''} ${gTop ? 'aura-chip' : ''}" data-split-switch-group="${esc(g.groupId)}" ${!gReady ? 'disabled' : ''}>${gTop ? '👑' : ''}${esc(g.groupId)}${g.receivedStarsTotal ? ` ★${g.receivedStarsTotal}` : ''}</button>`;
+                }).join('')}
+              </div>
+            </div>
+            <div class="ws-fs-actions">
+              <button type="button" class="button" data-action="refreshBoard" style="min-height:38px">${icon('refresh')} รีเฟรชภาพ</button>
+              <button type="button" class="button ${s.projectorMaskHeader ? 'lime' : 'ghost'}" data-action="toggleProjMask" style="min-height:38px">${s.projectorMaskHeader ? 'ปิดแถบชื่อ: เปิด' : 'ปิดแถบชื่อ: ปิด'}</button>
+              <button type="button" class="button ghost" data-action="toggleTheme" style="min-height:38px">${icon(darkProj ? 'sun' : 'moon')}</button>
+              <button type="button" class="button primary" data-action="toggleSplitFullscreen" style="min-height:38px">${icon('close')} กลับบอร์ด ${p.groupSummary.length} ทีม (Esc)</button>
+            </div>
+          </div>
+          <div class="ws-split-stage">
+            ${[1, 2].map(pg => `
+              <section class="ws-split-pane">
+                <div class="ws-pane-head">
+                  <strong>ใบงาน A · หน้า ${pg} (${pg === 1 ? 'ด้านซ้าย' : 'ด้านขวา'})</strong>
+                  <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                    ${projectorImages['page' + pg] ? `<button type="button" class="button" data-proj-zoom-page="${pg}" style="min-height:34px;padding:4px 12px;font-size:0.82rem">🔍 ซูมหน้า ${pg}</button>` : ''}
+                    ${!s.isArchived && projectorImages['page' + pg] ? `<button type="button" class="button danger" data-quick-delete-group="${esc(sel.groupId)}" data-quick-delete-page="${pg}" style="min-height:34px;padding:4px 10px;font-size:0.8rem">${icon('trash')} ลบหน้า ${pg}</button>` : ''}
+                  </div>
+                </div>
+                <div class="ws-pane-body">
+                  ${projectorImages['page' + pg]
+                    ? `<div class="ws-pane-img-wrap">
+                        <img src="${projectorImages['page' + pg]}" alt="ใบงาน A กลุ่ม ${esc(sel.groupId)} หน้า ${pg}" data-proj-zoom-page="${pg}" title="แตะเพื่อซูมขยาย">
+                        ${s.projectorMaskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}
+                      </div>`
+                    : `<div class="muted" style="font-size:1rem">${projectorImages.loading ? 'กำลังโหลดภาพใบงาน...' : `กลุ่ม ${esc(sel.groupId)} ยังไม่มีภาพหน้า ${pg}`}</div>`}
+                </div>
+              </section>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      ${wsZoomState ? `
+        <div class="ws-zoom-overlay" id="wsZoomOverlay">
+          <div class="ws-zoom-bar">
+            <strong class="ws-zoom-title">${esc(wsZoomState.title)}</strong>
+            <div class="zoom-toolbar">
+              <button type="button" class="button ghost" data-ws-zoom-step="-0.25" style="min-height:36px">−</button>
+              ${[1, 1.5, 2, 2.5].map(sc => `<button type="button" class="button ${Math.abs(wsZoomState.scale - sc) < 0.05 ? 'primary' : 'ghost'}" data-ws-zoom-scale="${sc}" style="min-height:36px">${Math.round(sc * 100)}%</button>`).join('')}
+              <button type="button" class="button ghost" data-ws-zoom-step="0.25" style="min-height:36px">+</button>
+              <button type="button" class="button lime" data-action="closeWsZoom" style="min-height:36px">${icon('close')} ปิดซูม (Esc)</button>
+            </div>
+          </div>
+          <div class="ws-zoom-stage">
+            <div class="ws-zoom-canvas" style="width:${Math.round(wsZoomState.scale * 100)}%">
+              <img src="${wsZoomState.src}" alt="${esc(wsZoomState.title)}">
+              ${wsZoomState.maskHeader ? '<div class="privacy-mask-bar">ปิดบังส่วนชื่อสมาชิกกลุ่มบนหัวใบงาน</div>' : ''}
+            </div>
+          </div>
+        </div>
+      ` : ''}
     `;
   } else {
-    const showTimer = s.phase === 'PRE_OPEN' || s.phase === 'POST_OPEN' || s.phase === 'PREP' || s.phase === 'B_PRACTICE';
-    const fallbackMs = (s.phase === 'POST_OPEN' || s.phase === 'B_PRACTICE') ? (s.postDurationMs || 300000) : (s.preDurationMs || 360000);
+    const sh = p.starHighlights || {};
+    const isHardTimed = s.phase === 'PRE_OPEN' || s.phase === 'POST_OPEN';
+    const isSoftTimed = ML_SOFT_TIMED_PHASES.includes(s.phase);
+    const isTimablePhase = isHardTimed || isSoftTimed;
+    const tState = mlTimerState(s, serverNow);
+    const hasTimerVisible = Boolean(isTimablePhase && tState.visible);
+    const fallbackMs = isHardTimed
+      ? (s.phase === 'POST_OPEN' ? (s.postDurationMs || 300000) : (s.preDurationMs || 180000))
+      : (ML_ACTIVITY_TIMER_DEFAULTS_MS[s.phase] || 180000);
+    const defaultMin = Math.max(1, Math.round(fallbackMs / 60000));
+    const showPresenterBanner = (s.phase === 'PEER_REVIEW' || s.phase === 'GROUP_DISCUSS') && sh.maxStars > 0;
+    const liveSummaryPill = s.phase === 'PRE_OPEN'
+      ? `ส่ง Precheck แล้ว ${p.counts.preSubmittedCount} / ${s.rosterCount} คน`
+      : s.phase === 'POST_OPEN'
+        ? `ส่ง Postcheck แล้ว ${p.counts.postSubmittedCount} / ${s.rosterCount} คน`
+        : s.phase === 'GROUP_REGISTER'
+          ? `ลงทะเบียนกลุ่มแล้ว ${p.counts.groupsRegisteredCount ?? 0} / ${p.counts.groupCount} กลุ่ม`
+          : s.phase === 'GROUP_UPLOAD'
+            ? `ส่งภาพครบ 2 หน้า ${p.counts.groupsUploadedCount} / ${p.counts.groupCount} กลุ่ม`
+            : s.phase === 'PEER_REVIEW'
+              ? `โหวตดาวเพื่อนแล้ว ${p.counts.reviewsSubmittedCount} / ${p.counts.groupCount} คู่`
+              : `ยืนยันตัวตนแล้ว ${p.counts.confirmedCount} / ${s.rosterCount} คน`;
+
+    const vividClockBlock = hasTimerVisible ? `
+      <div class="vivid-timer-stage" data-timer-stage data-timer-zone="${tState.zone}">
+        <div class="vivid-timer-badge" data-clock-status>${esc(tState.statusText)}</div>
+        <div class="huge-time vivid-clock-digits" data-clock data-timer-zone="${tState.zone}">${mlFormatClock(s.phaseDeadline, serverNow, fallbackMs, s.timerPausedRemainingMs)}</div>
+        <div class="vivid-progress-track">
+          <div class="vivid-progress-fill" data-clock-bar style="width:${tState.pct.toFixed(1)}%"></div>
+        </div>
+        <div class="vivid-timer-controls">
+          <button class="button primary" data-action="toggleClockFullscreen">⛶ ขยายนาฬิกาเต็มจอ</button>
+          ${tState.paused
+            ? `<button class="button lime" data-timer-action="resume">▶ เดินเวลาต่อ</button>`
+            : `<button class="button ghost" data-timer-action="pause">⏸ พักเวลา (หยุดค้าง)</button>`}
+          <button class="button ghost" data-timer-action="extend">+1 นาที</button>
+          <button class="button ghost" data-timer-action="start">↻ เริ่ม ${defaultMin} น. ใหม่</button>
+          <button class="button ghost" data-timer-action="stop">✕ ซ่อนนาฬิกา</button>
+        </div>
+      </div>
+    ` : '';
+
     stageHtml = `
       <h1>${esc(s.label)}</h1>
       <p class="subline">${esc(ML_PHASE_META[s.phase]?.label || s.phase)}</p>
-      ${showTimer
-        ? `<div class="huge-time" data-clock>${mlFormatClock(s.phaseDeadline, serverNow, fallbackMs)}</div>`
-        : `<div style="margin:26px auto 12px"><span class="pill ${s.phase === 'ARCHIVED' ? 'archived' : 'open'}" style="font-size:1.1rem;padding:10px 24px">${esc(ML_PHASE_META[s.phase]?.short || s.phase)}</span></div>`}
+      ${s.phase === 'B_PRACTICE' ? `
+        <div style="max-width:780px;width:100%;margin:12px auto 6px">
+          ${renderWrenchDiagram({ dark: darkProj, revealed: s.projectorWrenchReveal })}
+          <div class="btn-row" style="justify-content:center;margin-top:10px">
+            <button class="button ${s.projectorWrenchReveal ? 'ghost' : 'primary'}" data-action="toggleWrenchReveal">${s.projectorWrenchReveal ? 'ซ่อนเฉลยแรงประแจยาว' : 'เฉลยแรงประแจยาว (20 N)'}</button>
+            ${!hasTimerVisible ? `<button class="button lime" data-timer-action="start">${icon('clock')} เริ่มจับเวลาลองทำใบงาน B (3 นาที)</button>` : ''}
+          </div>
+        </div>
+      ` : ''}
+      ${showPresenterBanner ? `
+        <div class="proj-presenter-banner">
+          <div>
+            <span class="pill open">⭐ กลุ่มที่ได้ดาวมากที่สุด</span>
+            <h3>${sh.effectivePresenterGroupId
+              ? `ตัวแทนพรีเซนต์หน้าห้อง: กลุ่ม ${esc(sh.effectivePresenterGroupId)} (${sh.maxStars} ดาว)`
+              : `ดาวสูงสุด (${sh.maxStars} ดาว) เสมอกัน: ${esc(sh.topGroupIds.join(', '))}`}</h3>
+          </div>
+          <div class="btn-row" style="margin-top:0">
+            ${sh.effectivePresenterGroupId
+              ? `<button class="button primary" data-present-group="${esc(sh.effectivePresenterGroupId)}">${icon('screen')} ฉายผลงานกลุ่ม ${esc(sh.effectivePresenterGroupId)} (ปิดบังชื่อ)</button>`
+              : `<button class="button primary" data-action="pickRandomTopGroup">🎲 สุ่มตัวแทนจากกลุ่มดาวสูงสุด</button>`}
+            ${s.phase === 'PEER_REVIEW' && hasTimerVisible && !tState.paused ? `<button class="button ghost" data-timer-action="pause">⏸ หยุดค้างเวลา</button>` : ''}
+          </div>
+        </div>
+      ` : ''}
+      ${vividClockBlock || (isTimablePhase && s.phase !== 'B_PRACTICE' ? `
+        <div style="margin:18px auto 10px;display:flex;flex-direction:column;align-items:center;gap:10px">
+          <span class="pill open" style="font-size:1rem;padding:8px 20px">${esc(ML_PHASE_META[s.phase]?.short || s.phase)} · กิจกรรมยังเปิดรับอยู่</span>
+          <button class="button primary" data-timer-action="start">${icon('clock')} เริ่มจับเวลา (${defaultMin} นาที)</button>
+        </div>
+      ` : (s.phase !== 'B_PRACTICE' ? `<div style="margin:22px auto 12px"><span class="pill ${s.phase === 'ARCHIVED' ? 'archived' : 'open'}" style="font-size:1.1rem;padding:10px 24px">${esc(ML_PHASE_META[s.phase]?.short || s.phase)}</span></div>` : ''))}
       <div class="projection-counts">
-        <div><strong>${p.counts.confirmedCount}</strong><span>ยืนยันตัวตนแล้ว</span></div>
+        <div><strong>${p.counts.confirmedCount}/${s.rosterCount}</strong><span>ยืนยันตัวตนแล้ว</span></div>
         <div><strong>${p.counts.preSubmittedCount}</strong><span>ส่ง Precheck+Predict</span></div>
         <div><strong>${p.counts.groupsUploadedCount}/${p.counts.groupCount}</strong><span>ส่งใบงาน A กลุ่ม</span></div>
-        <div><strong>${p.counts.postSubmittedCount}</strong><span>ส่ง Postcheck+Exit</span></div>
+        <div><strong>${s.phase === 'PEER_REVIEW' || s.phase === 'GROUP_DISCUSS' ? `${p.counts.reviewsSubmittedCount}/${p.counts.groupCount}` : p.counts.postSubmittedCount}</strong><span>${s.phase === 'PEER_REVIEW' || s.phase === 'GROUP_DISCUSS' ? 'โหวตดาวเพื่อนแล้ว' : 'ส่ง Postcheck+Exit'}</span></div>
       </div>
+      ${projectorClockFull && hasTimerVisible ? `
+        <div class="clock-fullscreen-overlay" id="clockFullscreenOverlay" data-timer-stage data-timer-zone="${tState.zone}">
+          <div class="clock-fs-top">
+            <span class="pill open" style="font-size:1rem;padding:8px 18px">${esc(s.room)} · ${esc(ML_PHASE_META[s.phase]?.label || s.phase)}</span>
+            <span class="clock-fs-count">${esc(liveSummaryPill)}</span>
+          </div>
+          <div class="clock-fs-center">
+            <div class="vivid-timer-badge clock-fs-badge" data-clock-status>${esc(tState.statusText)}</div>
+            <div class="clock-fs-digits" data-clock data-timer-zone="${tState.zone}">${mlFormatClock(s.phaseDeadline, serverNow, fallbackMs, s.timerPausedRemainingMs)}</div>
+            <div class="vivid-progress-track clock-fs-track">
+              <div class="vivid-progress-fill" data-clock-bar style="width:${tState.pct.toFixed(1)}%"></div>
+            </div>
+          </div>
+          <div class="clock-fs-controls">
+            ${tState.paused
+              ? `<button class="button lime" data-timer-action="resume">▶ เดินเวลาต่อ</button>`
+              : `<button class="button ghost" data-timer-action="pause">⏸ พักเวลา (หยุดค้าง)</button>`}
+            <button class="button ghost" data-timer-action="extend">+1 นาที</button>
+            <button class="button ghost" data-timer-action="start">↻ เริ่ม ${defaultMin} น. ใหม่</button>
+            <button class="button ghost" data-action="toggleTheme">${icon(darkProj ? 'sun' : 'moon')} ${darkProj ? 'โหมดสว่าง' : 'โหมดกลางคืน'}</button>
+            <button class="button primary" data-action="toggleClockFullscreen">ย่อกลับหน้าจอฉาย (Esc)</button>
+          </div>
+        </div>
+      ` : ''}
     `;
   }
 
@@ -1596,7 +2175,7 @@ function renderProjectorView() {
         </div>
       </div>
       <div class="projection-stage">${stageHtml}</div>
-      <footer><span>จอฉายสาธารณะ · ไม่มีชื่อ เลขที่ รหัสนักเรียน หรือคะแนนรายบุคคล</span><span>ไม่จัดอันดับดาว · ไม่ประกาศคะแนน</span></footer>
+      <footer><span>จอฉายสาธารณะ · ไม่มีชื่อ เลขที่ รหัสนักเรียน หรือคะแนนรายบุคคล</span><span>ปิดบังตัวตนผู้เรียน · ปลอด PII 100%</span></footer>
     </section>
   `;
 }
@@ -1679,6 +2258,8 @@ function render() {
     }
   }
   document.body.classList.toggle('projector-mode', view === 'projector');
+  document.body.classList.toggle('clock-fs-open', view === 'projector' && projectorClockFull);
+  document.body.classList.toggle('ws-fs-open', view === 'projector' && (projectorSplitFull || Boolean(wsZoomState)));
   let html = '';
   if (view === 'rooms') html = renderRoomsView();
   else if (view === 'room') html = renderRoomMenuView();
@@ -1763,7 +2344,7 @@ function bindDynamicForms() {
       submitting = true;
       render();
       try {
-        const res = await rpc('v2_submitPre', {
+        const res = await rpcRetryBusy('v2_submitPre', {
           sessionId: studentClaim.sessionId,
           studentId: studentClaim.studentId,
           claimToken: studentClaim.claimToken,
@@ -1824,7 +2405,7 @@ function bindDynamicForms() {
       submitting = true;
       render();
       try {
-        const res = await rpc('v2_submitPost', {
+        const res = await rpcRetryBusy('v2_submitPost', {
           sessionId: studentClaim.sessionId,
           studentId: studentClaim.studentId,
           claimToken: studentClaim.claimToken,
@@ -1897,7 +2478,7 @@ function bindDynamicForms() {
       submitting = true;
       render();
       try {
-        await rpc('v2_submitReview', {
+        await rpcRetryBusy('v2_submitReview', {
           sessionId: studentClaim.sessionId,
           studentId: studentClaim.studentId,
           claimToken: studentClaim.claimToken,
@@ -1909,7 +2490,61 @@ function bindDynamicForms() {
         notify('ส่งผลการประเมินกลุ่มเพื่อนแล้ว');
         await refresh(true);
       } catch (err) {
-        notify(err.message, true);
+        if (err?.code === 'DUPLICATE_REVIEW') {
+          groupUi.pendingReview = null;
+          notify('กลุ่มของคุณส่งผลโหวตดาวไปแล้ว (ระบบป้องกันการกดซ้ำ)', true);
+          await refresh(true);
+        } else {
+          notify(err.message, true);
+        }
+      } finally {
+        submitting = false;
+        render();
+      }
+    };
+  }
+
+  const extraRevForm = $('#extraPeerReviewForm');
+  if (extraRevForm) {
+    const etxt = $('#extraReviewComment');
+    if (etxt) etxt.oninput = () => { groupUi.extraReviewComment = etxt.value; };
+    extraRevForm.onsubmit = async e => {
+      e.preventDefault();
+      if (submitting || !groupUi.extraTargetGroupId) return;
+      if (!groupUi.extraReviewStars || groupUi.extraReviewComment.trim().length < 3) {
+        notify(ML_ERRORS.INVALID_REVIEW, true);
+        return;
+      }
+      groupUi.pendingExtraReview ||= {
+        submissionKey: uuid(),
+        toGroupId: groupUi.extraTargetGroupId,
+        stars: groupUi.extraReviewStars,
+        comment: groupUi.extraReviewComment.trim()
+      };
+      submitting = true;
+      render();
+      try {
+        await rpcRetryBusy('v2_submitReview', {
+          sessionId: studentClaim.sessionId,
+          studentId: studentClaim.studentId,
+          claimToken: studentClaim.claimToken,
+          ...groupUi.pendingExtraReview
+        });
+        notify(`ส่งโหวตดาวให้กลุ่ม ${groupUi.extraTargetGroupId} เรียบร้อยแล้ว`);
+        groupUi.pendingExtraReview = null;
+        groupUi.extraTargetGroupId = '';
+        groupUi.extraPeerImages = [null, null];
+        groupUi.extraReviewStars = 0;
+        groupUi.extraReviewComment = '';
+        await refresh(true);
+      } catch (err) {
+        if (err?.code === 'DUPLICATE_REVIEW') {
+          groupUi.pendingExtraReview = null;
+          notify('กลุ่มของคุณโหวตให้กลุ่มนี้ไปแล้ว (ระบบป้องกันการกดซ้ำ)', true);
+          await refresh(true);
+        } else {
+          notify(err.message, true);
+        }
       } finally {
         submitting = false;
         render();
@@ -1947,7 +2582,7 @@ async function executeConfirmIdentity(overrides = {}) {
   if (btnEl) btnEl.disabled = true;
   try {
     const existing = loadClaimForSession(lookupPending.sessionId);
-    const res = await rpc('v2_confirmIdentity', {
+    const res = await rpcRetryBusy('v2_confirmIdentity', {
       room: lookupPending.room,
       studentId: lookupPending.studentId,
       joinPin: lookupPending.joinPin || '',
@@ -1984,8 +2619,8 @@ async function openStudentMenu(menu) {
   const hasPreReceipt = existing && studentSnap?.preReceipt && studentSnap.student?.studentId === existing.studentId;
   const hasPostReceipt = existing && studentSnap?.postReceipt && studentSnap.student?.studentId === existing.studentId;
 
-  if (menu === 'pre' && phase !== 'PRE_OPEN' && !hasPreReceipt) {
-    notify('เมนู Precheck + Predict ยังไม่เปิดหรือปิดรับแล้ว', true);
+  if (menu === 'pre' && phase !== 'PRE_OPEN' && phase !== 'PREP' && !hasPreReceipt) {
+    notify('เมนู Precheck + Predict ปิดรับคำตอบแล้ว', true);
     return;
   }
   if (menu === 'group' && !['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase)) {
@@ -1993,7 +2628,7 @@ async function openStudentMenu(menu) {
     return;
   }
   if (menu === 'post' && phase !== 'POST_OPEN' && !hasPostReceipt) {
-    notify('เมนู Postcheck + Exit Ticket ยังไม่เปิด กรุณารอหลังส่งใบงาน B กระดาษ', true);
+    notify('เมนู Postcheck + Exit Ticket ยังไม่เปิด กรุณารอสัญญาณจากครูช่วงที่ 7', true);
     return;
   }
 
@@ -2095,13 +2730,14 @@ async function openCreateSessionModal() {
       <div class="field-grid">
         <div>
           <label class="field-label" for="csPreMin">เวลา Precheck+Predict (นาที)</label>
-          <input class="field" id="csPreMin" type="number" min="1" max="30" value="6" required>
+          <input class="field" id="csPreMin" type="number" min="1" max="30" value="3" required>
         </div>
         <div>
           <label class="field-label" for="csPostMin">เวลา Postcheck+Exit (นาที)</label>
           <input class="field" id="csPostMin" type="number" min="1" max="30" value="5" required>
         </div>
       </div>
+      <p class="muted" style="font-size:12px;margin-top:6px">ค่าเริ่มต้นตรงตามสคริปต์ 60 นาที: Precheck 3 น. · ใบงาน A 18 น. · ส่งภาพ 2 น. · โหวตดาว 4 น. · ใบงาน B 3 น. · Postcheck 5 น.</p>
       <label style="display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px">
         <input type="checkbox" id="csRequirePin"> เปิดใช้รหัสเข้าคาบ (Room PIN 4 หลัก)
       </label>
@@ -2152,6 +2788,8 @@ async function openCreateSessionModal() {
         splitPredictGate: $('#csSplitQ4').checked
       });
       selectedSessionId = created.sessionId;
+      teacherTab = ML_TEACHING_GUIDE[created.phase]?.tab || 'overview';
+      lastSyncedPhaseKey = `${created.sessionId}:${created.phase}`;
       simRightPosCm = created.predictSpec?.expectedPosCm || 70;
       dismiss();
       notify(`สร้างรอบ ${created.tabName} (${created.room}) เรียบร้อยแล้ว`);
@@ -2165,13 +2803,15 @@ async function openCreateSessionModal() {
 
 async function loadProjectorGroupImages(groupId) {
   if (!projection || !groupId) return;
-  projectorImages = { groupId, page1: null, page2: null };
-  for (const page of [1, 2]) {
+  projectorImages = { groupId, page1: null, page2: null, loading: true };
+  render();
+  await Promise.all([1, 2].map(async page => {
     try {
       const res = await rpc('v2_getGroupImage', { sessionId: projection.session.sessionId, groupId, page, asTeacher: true });
       if (projectorImages.groupId === groupId) projectorImages['page' + page] = res.dataUrl;
     } catch {}
-  }
+  }));
+  if (projectorImages.groupId === groupId) projectorImages.loading = false;
   render();
 }
 
@@ -2186,15 +2826,13 @@ async function openTeacherGroupImageModal(gid) {
   }
   const s = dashboard?.session;
   const grp = dashboard?.groups?.find(g => g.groupId === gid);
-  const canTeacherManage = Boolean(s && !s.isArchived && ['GROUP_UPLOAD', 'PEER_REVIEW'].includes(s.phase) && grp);
+  const canTeacherManage = Boolean(s && !s.isArchived && grp);
   const isLocked = Boolean(grp && (grp.uploadStatus === 'FINALIZED' || grp.uploadStatus === 'PAPER_FALLBACK'));
   const bothReady = Boolean(urls[0] && urls[1]);
 
   let noticeHtml = '';
-  if (canTeacherManage && isLocked) {
-    noticeHtml = `<div class="inline-notice" style="margin-bottom:12px">ภาพกลุ่มนี้ยืนยันส่งแล้ว หากภาพไม่ชัดหรือส่งผิดหน้า ครูสามารถกด <strong>ปลดล็อกให้แก้ไขภาพ</strong> เพื่อให้นักเรียนลบและโพสใหม่ (หรือครูเปลี่ยนภาพให้) ได้ทันที</div>`;
-  } else if (canTeacherManage && !isLocked) {
-    noticeHtml = `<div class="inline-notice warning" style="margin-bottom:12px">กลุ่ม <strong>${esc(gid)}</strong> อยู่ในโหมดแก้ไขภาพ — นักเรียนสามารถลบหรืออัปโหลดใหม่จากมือถือของตนเองได้ หรือครูสามารถลบ/เปลี่ยนภาพด้านล่างแทนได้</div>`;
+  if (canTeacherManage) {
+    noticeHtml = `<div class="inline-notice ${isLocked ? '' : 'warning'}" style="margin-bottom:12px">ครูสามารถกด <strong>ลบภาพหน้า 1 หรือหน้า 2 ได้ทันที</strong> (ระบบจะลบเฉพาะรูปนั้นและปลดล็อกให้นักเรียนถ่ายส่งใหม่เฉพาะหน้านั้นโดยอัตโนมัติ โดยภาพอีกหน้ายังอยู่ครบ) หรือครูสามารถเปลี่ยนภาพแทนได้ทันที</div>`;
   }
 
   const slotsHtml = `<div class="upload-grid">${urls.map((u, i) => {
@@ -2205,7 +2843,7 @@ async function openTeacherGroupImageModal(gid) {
         <span class="pill ${u ? 'done' : 'locked'}">${u ? 'มีภาพ' : 'ไม่มีภาพ'}</span>
       </div>
       <div class="upload-preview-wrap">${u ? `<img src="${u}" alt="ใบงานหน้า ${pg}">` : '<span class="muted">ไม่มีภาพ</span>'}</div>
-      ${canTeacherManage && !isLocked ? `
+      ${canTeacherManage ? `
         <div class="upload-actions-row">
           <label class="button" style="cursor:pointer">${icon('camera')} เปลี่ยนภาพหน้า ${pg} (ครู)<input type="file" accept="image/*" data-teacher-upload-group="${esc(gid)}" data-teacher-upload-page="${pg}" style="display:none"></label>
           ${u ? `<button type="button" class="button danger" data-teacher-delete-group="${esc(gid)}" data-teacher-delete-page="${pg}">${icon('trash')} ลบภาพหน้า ${pg}</button>` : ''}
@@ -2224,6 +2862,105 @@ async function openTeacherGroupImageModal(gid) {
   modal('ภาพใบงาน A · กลุ่ม ' + esc(gid), noticeHtml + slotsHtml, footerButtons);
 }
 
+function openLessonMapModal() {
+  const curPhase = dashboard?.session?.phase || projection?.session?.phase || '';
+  const rows = [
+    ['ช่วงที่ 1–2 (PREP)', 'คุยเรื่องประตู + เด็กเช็กชื่อ 5 หลักรอเริ่ม', 'ไม่จับเวลา', 'เมนูที่ 1 (เช็กชื่อรอ)', 'ภาพรวม & Precheck · จอสถานะ'],
+    ['ช่วงที่ 2 (PRE_OPEN)', 'กิจกรรมที่ 1: ก่อนเรียน 3 ข้อ + ทายข้อ 4', 'จับเวลา 3 น.', 'เมนูที่ 1: Precheck + Predict', 'ภาพรวม & Precheck · จอนาฬิกา'],
+    ['ช่วงที่ 3 (PRE_CLOSED → DEMO)', 'ดูผลทาย + แบบจำลองคาน (65→70 ซม.) + ไม้เมตรจริง', 'ไม่จับเวลา', 'พักมือถือ · มองจอหน้าห้อง', 'ภาพรวม & Precheck · จอ PRE_DIST → PREDICT'],
+    ['ช่วงที่ 4.1 (GROUP_REGISTER)', 'กิจกรรมที่ 2: แบ่ง 4 หน้าที่ + ทำใบงาน A + ลงทะเบียนกลุ่ม', 'จับเวลา 18 น.', 'เมนูที่ 2: งานกลุ่ม (ลงทะเบียน)', 'งานกลุ่มฯ · จอนาฬิกา 18 น.'],
+    ['ช่วงที่ 4.2 (GROUP_UPLOAD)', 'ถ่ายภาพใบงาน A 2 หน้าส่งขึ้นเว็บ (หมุน/ลบได้)', 'จับเวลา 2 น.', 'เมนูที่ 2: งานกลุ่ม (แนบภาพ)', 'งานกลุ่มฯ · จอนาฬิกา 2 น.'],
+    ['ช่วงที่ 4.3 (PEER_REVIEW)', 'ใบประเมินกระดาษ 12 คะแนน + โหวต 1–3 ดาวบนเว็บ', 'จับเวลา 4 น. (ได้ดาวมากสุด=หยุด!)', 'เมนูที่ 2: งานกลุ่ม (โหวตดาว)', 'งานกลุ่มฯ · จอผลโหวตดาว'],
+    ['ช่วงที่ 5 (GROUP_DISCUSS)', 'กลุ่มดาวมากสุดพรีเซนต์ + สรุป 3 ข้อ + แก้ปากกาต่างสี', 'ไม่จับเวลา!', 'เมนูที่ 2: อ่านคอมเมนต์เพื่อน', 'งานกลุ่มฯ · จอฉายผลงานกลุ่ม (ปิดบังชื่อ)'],
+    ['ช่วงที่ 6 (B_PRACTICE)', 'คุยประแจ 10/20 ซม. + แจกใบงาน B ลองทำ (ที่เหลือส่งคาบหน้า)', 'คุยไม่จับ · ใบงาน B 3 น.', 'พักมือถือ · ใบงาน B กระดาษ', 'Postcheckฯ · จอภาพประแจ & นาฬิกา 3 น.'],
+    ['ช่วงที่ 7 (POST_OPEN)', 'กิจกรรมที่ 3: สอบหลังเรียน 4 ข้อ + สะท้อนใจ 2 ข้อ', 'จับเวลา 5 น.', 'เมนูที่ 3: Postcheck + Exit', 'Postcheckฯ · จอนาฬิกา 5 น.'],
+    ['ช่วงที่ 8 (POST_CLOSED)', 'ถาม-ตอบปิดคาบ + นัดส่งใบงาน B + ดูตารางจับคู่ 00/01/10/11', 'ไม่จับเวลา', 'เก็บมือถือ', 'Postcheckฯ · แท็บทะเบียน & ส่งออก']
+  ];
+  const phaseMatch = (lbl) => curPhase && lbl.includes(curPhase);
+  modal('ผังการสอน 60 นาที · คู่มือหน้าจอครูและนักเรียน', `
+    <p class="muted" style="font-size:13px;margin-bottom:12px">จังหวะที่ต้องกดจับเวลามีเพียง 4 ช่วง: <strong>(1) Precheck 3 น. → (2) งานกลุ่ม 18+2+4 น. (ได้ดาวมากสุด=หยุด!) → (3) ใบงาน B 3 น. → (4) Postcheck 5 น.</strong> นอกนั้นคุยและพรีเซนต์สบาย ๆ</p>
+    <div class="data-table-wrap">
+      <table class="data-table" style="min-width:620px">
+        <thead><tr><th>ช่วง (เฟส)</th><th>กิจกรรม</th><th>เวลา</th><th>นักเรียนเข้าเมนู</th><th>แท็บครู & จอฉาย</th></tr></thead>
+        <tbody>
+          ${rows.map(([st, act, tm, stu, tch]) => `
+            <tr class="${phaseMatch(st) ? 'lesson-map-current' : ''}">
+              <td><strong>${esc(st)}</strong>${phaseMatch(st) ? '<br><span class="pill open">ตอนนี้</span>' : ''}</td>
+              <td>${esc(act)}</td>
+              <td><strong>${esc(tm)}</strong></td>
+              <td>${esc(stu)}</td>
+              <td>${esc(tch)}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>
+  `, btn('ปิด', 'dismiss'));
+}
+
+function openTeacherEditGroupModal(gid) {
+  if (!dashboard) return;
+  const grp = dashboard.groups.find(g => g.groupId === gid);
+  if (!grp) return;
+  const memberSet = new Set(grp.memberIds || []);
+  const otherGroupByStudent = {};
+  dashboard.groups.forEach(g => {
+    if (g.groupId === gid) return;
+    (g.memberIds || []).forEach(sid => { otherGroupByStudent[sid] = g.groupId; });
+  });
+  modal(`แก้ไขสมาชิกกลุ่ม ${esc(gid)} (ครูผู้สอน)`, `
+    <p class="muted" style="font-size:13px;margin-bottom:10px">ติ๊กเลือกนักเรียนที่อยู่ในกลุ่ม <strong>${esc(gid)}</strong> (หากนักเรียนเดิมอยู่กลุ่มอื่นที่ยังไม่ล็อก ระบบจะย้ายมาให้โดยอัตโนมัติ)</p>
+    <form id="teacherEditGroupForm">
+      <div class="teacher-member-picker">
+        ${dashboard.students.map(st => {
+          const inThis = memberSet.has(st.studentId);
+          const inOther = otherGroupByStudent[st.studentId];
+          return `<label class="member-pick-row ${inThis ? 'selected' : ''}">
+            <input type="checkbox" name="grpMem" value="${esc(st.studentId)}" ${inThis ? 'checked' : ''}>
+            <span><strong>${String(st.rosterNo).padStart(2, '0')}</strong> ${esc(st.displayFirst)} ${esc(st.displayLast)} <small class="muted">(${esc(st.studentId)})</small></span>
+            ${inOther ? `<span class="pill locked" style="margin-left:auto">อยู่ ${esc(inOther)}</span>` : ''}
+          </label>`;
+        }).join('')}
+      </div>
+      <div class="btn-row" style="justify-content:space-between;margin-top:14px">
+        <button class="button danger" type="button" id="clearGroupMembersBtn">ล้างสมาชิก & รีเซ็ตกลุ่ม</button>
+        <div style="display:flex;gap:8px">
+          <button class="button" type="button" data-action="dismiss">ยกเลิก</button>
+          <button class="button primary" type="submit" id="saveTeacherGroupBtn">${icon('check')} บันทึกสมาชิกกลุ่ม ${esc(gid)}</button>
+        </div>
+      </div>
+    </form>
+  `);
+  $('#clearGroupMembersBtn').onclick = async () => {
+    try {
+      await rpc('v2_teacherUpdateGroup', { sessionId: selectedSessionId, groupId: gid, clearMembers: true, resetGroup: true });
+      dismiss();
+      notify(`ล้างสมาชิกและรีเซ็ตข้อมูลกลุ่ม ${gid} เรียบร้อยแล้ว`);
+      await refresh(true);
+    } catch (err) { notify(err.message, true); }
+  };
+  $('#teacherEditGroupForm').onsubmit = async ev => {
+    ev.preventDefault();
+    const b = $('#saveTeacherGroupBtn');
+    b.disabled = true;
+    const ids = Array.from(document.querySelectorAll('input[name="grpMem"]:checked')).map(el => el.value);
+    try {
+      if (!ids.length) {
+        await rpc('v2_teacherUpdateGroup', { sessionId: selectedSessionId, groupId: gid, clearMembers: true });
+      } else {
+        const rep = ids.includes(grp.representativeStudentId) ? grp.representativeStudentId : ids[0];
+        await rpc('v2_teacherUpdateGroup', { sessionId: selectedSessionId, groupId: gid, memberIds: ids, representativeStudentId: rep });
+      }
+      dismiss();
+      notify(`อัปเดตรายชื่อสมาชิกกลุ่ม ${gid} เรียบร้อยแล้ว`);
+      await refresh(true);
+    } catch (err) {
+      notify(err.message, true);
+      b.disabled = false;
+    }
+  };
+}
+
 async function refresh(force = false) {
   if (polling) { if (force) refreshQueued = true; return; }
   polling = true;
@@ -2234,6 +2971,12 @@ async function refresh(force = false) {
       else if (!selectedSessionId && sessionsMeta.sessions.length) selectedSessionId = sessionsMeta.sessions[0].sessionId;
       if (selectedSessionId) {
         dashboard = await rpc('v2_dashboard', { sessionId: selectedSessionId });
+        const pKey = `${dashboard.session.sessionId}:${dashboard.session.phase}`;
+        if (!dashboard.session.isArchived && pKey !== lastSyncedPhaseKey) {
+          lastSyncedPhaseKey = pKey;
+          const recTab = ML_TEACHING_GUIDE[dashboard.session.phase]?.tab;
+          if (recTab && teacherTab !== 'roster') teacherTab = recTab;
+        }
         if (force && dashboard.session?.predictSpec?.expectedPosCm) {
           simRightPosCm = dashboard.session.predictSpec.expectedPosCm;
         }
@@ -2285,12 +3028,13 @@ async function refresh(force = false) {
       }
       // Avoid disruptive re-renders while student is typing inside quiz/group forms!
       const stamp = JSON.stringify([
-        view, selectedRoom, roomsData?.activeSession?.sessionId, roomsData?.activeSession?.phase,
-        studentSnap?.session?.phase, studentSnap?.preReceipt?.receipt, studentSnap?.postReceipt?.receipt,
+        view, selectedRoom, roomsData?.activeSession?.sessionId, roomsData?.activeSession?.phase, roomsData?.activeSession?.phaseDeadline, roomsData?.activeSession?.timerPausedRemainingMs,
+        studentSnap?.session?.phase, studentSnap?.session?.phaseDeadline, studentSnap?.session?.timerPausedRemainingMs, studentSnap?.preReceipt?.receipt, studentSnap?.postReceipt?.receipt,
         studentSnap?.preQuiz?.predictUnlocked, studentSnap?.group?.myGroup?.uploadStatus,
         studentSnap?.group?.myGroup?.pagesUploaded, studentSnap?.group?.myGroup?.pageMeta?.map(m => m?.fileId || ''),
-        studentSnap?.group?.myGroup?.canEditUpload, studentSnap?.group?.assignedPeer?.uploadStatus,
-        studentSnap?.group?.assignedPeer?.updatedAt, studentSnap?.group?.receivedFeedback?.length
+        studentSnap?.group?.myGroup?.canEditUpload, studentSnap?.group?.myGroup?.teacherDeletedPage, studentSnap?.group?.assignedPeer?.uploadStatus,
+        studentSnap?.group?.assignedPeer?.updatedAt, studentSnap?.group?.mySubmittedReviews?.length,
+        studentSnap?.group?.optionalExtraReviews, studentSnap?.group?.receivedFeedback?.length
       ]);
       if (force || stamp !== lastRenderedStamp) {
         lastRenderedStamp = stamp;
@@ -2327,24 +3071,38 @@ function schedulePoll() {
   // Teacher dashboard uses manual refresh by default, or optional 10s poll ONLY on active session
   if (view === 'teacher') {
     if (!teacherAutoPoll || dashboard?.session?.isArchived) return;
-    pollTimer = setTimeout(async () => { await refresh(false); schedulePoll(); }, 10000 + Math.random() * 800);
+    pollTimer = setTimeout(async () => { await refresh(false); schedulePoll(); }, 8000 + Math.random() * 800);
     return;
   }
-  const baseMs = (view === 'pre' || view === 'post') ? 12000 : (view === 'projector' ? 8000 : 7000);
+  const waitingInPrep = view === 'pre' && studentSnap?.session?.phase === 'PREP';
+  const baseMs = waitingInPrep ? 4500 : ((view === 'pre' || view === 'post') ? 12000 : (view === 'projector' ? 7500 : 7000));
   pollTimer = setTimeout(async () => { await refresh(false); schedulePoll(); }, baseMs + Math.random() * 1200);
 }
 
 function tickClock() {
   const activeSess = view === 'teacher' ? dashboard?.session : view === 'projector' ? projection?.session : (studentSnap?.session || activeSessionForRoom(selectedRoom));
   if (!activeSess) return;
-  const dl = activeSess.phaseDeadline;
-  const urgent = Boolean(dl && dl - serverNow() < 30000 && dl > serverNow());
-  const fallbackMs = (activeSess.phase === 'POST_OPEN' || activeSess.phase === 'B_PRACTICE')
-    ? (activeSess.postDurationMs || 300000)
-    : (activeSess.preDurationMs || 360000);
+  const tState = mlTimerState(activeSess, serverNow);
+  const clockStr = mlFormatClock(activeSess.phaseDeadline, serverNow, tState.totalMs, activeSess.timerPausedRemainingMs);
+  const urgent = tState.zone === 'urgent' || tState.zone === 'expired';
   document.querySelectorAll('[data-clock]').forEach(el => {
-    el.textContent = mlFormatClock(dl, serverNow, fallbackMs);
+    el.textContent = clockStr;
     el.classList.toggle('urgent', urgent);
+    el.dataset.timerZone = tState.zone;
+  });
+  document.querySelectorAll('[data-timer-stage]').forEach(el => {
+    el.dataset.timerZone = tState.zone;
+  });
+  document.querySelectorAll('[data-clock-bar]').forEach(el => {
+    el.style.width = `${tState.pct.toFixed(1)}%`;
+  });
+  document.querySelectorAll('[data-clock-status]').forEach(el => {
+    if (view === 'projector' && tState.visible) el.textContent = tState.statusText;
+    else if (view === 'teacher' && tState.visible) {
+      el.textContent = tState.expired ? '⏰ หมดเวลาแล้ว (ค้างไว้รอครูกดปิดเอง)' : tState.paused ? '⏸ พักเวลาชั่วคราว (กิจกรรมยังเปิดอยู่)' : 'เวลากระตุ้นกิจกรรม (ปิดรับเมื่อครูกดเอง)';
+    } else if ((view === 'pre' || view === 'post') && tState.visible) {
+      el.textContent = tState.expired ? '⏰ หมดเวลา (รีบกดส่งก่อนครูปิด)' : tState.paused ? '⏸ พักเวลาชั่วคราว' : 'เวลาที่เหลือ';
+    }
   });
 }
 
@@ -2415,31 +3173,220 @@ document.addEventListener('click', async e => {
   }
   if (e.target.closest('[data-drawer-teacher]')) { setDrawer(false); openTeacherLogin(); return; }
 
-  // Precision +/- 1cm simulator stepper buttons
+  // Precision +/- 1cm simulator stepper buttons + quick demo presets (e.g. 65 cm tilt)
   const simStep = e.target.closest('[data-sim-step]');
   if (simStep) {
     simRightPosCm = Math.max(55, Math.min(95, simRightPosCm + Number(simStep.dataset.simStep)));
     render();
     return;
   }
+  const simPreset = e.target.closest('[data-sim-preset]');
+  if (simPreset) {
+    simRightPosCm = Math.max(55, Math.min(95, Number(simPreset.dataset.simPreset)));
+    render();
+    return;
+  }
 
-  // Full-size image zoom modal (inspect photo clarity before/after upload)
+  // Activity timer controls (start, pause/freeze, resume, +1 min extend, hide — NEVER auto-closes!)
+  const timerActBtn = e.target.closest('[data-timer-action]');
+  if (timerActBtn && selectedSessionId) {
+    const tAct = timerActBtn.dataset.timerAction;
+    try {
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, timerAction: tAct });
+      const msgMap = {
+        extend: 'เพิ่มเวลา +1 นาทีแล้ว',
+        pause: 'พักเวลาค้างไว้แล้ว (กิจกรรมยังเปิดรับอยู่จนกว่าครูกดปิด)',
+        resume: 'เดินเวลาต่อแล้ว',
+        stop: 'ซ่อนนาฬิกาแล้ว (กิจกรรมยังเปิดรับอยู่)',
+        start: 'เริ่มนับถอยหลังใหม่แล้ว'
+      };
+      if (tAct === 'stop') projectorClockFull = false;
+      notify(msgMap[tAct] || 'อัปเดตเวลาแล้ว');
+      await refresh(true);
+    } catch (err) { notify(err.message, true); }
+    return;
+  }
+
+  // Context-aware 1-click Projector shortcut from Teacher Copilot Deck
+  const quickProjBtn = e.target.closest('[data-quick-projector]');
+  if (quickProjBtn && selectedSessionId) {
+    const mode = quickProjBtn.dataset.quickProjector;
+    const gid = quickProjBtn.dataset.quickProjGroup || '';
+    try {
+      const patch = { sessionId: selectedSessionId, projectorMode: mode };
+      if (mode === 'GROUP' && gid) {
+        patch.projectorGroupId = gid;
+        patch.projectorMaskHeader = true;
+      }
+      await rpc('v2_updateConfig', patch);
+      projectorClockFull = false;
+      projectorSplitFull = false;
+      wsZoomState = null;
+      view = 'projector';
+      location.hash = 'projector';
+      await refresh(true);
+      if (mode === 'GROUP' && gid) await loadProjectorGroupImages(gid);
+      schedulePoll();
+    } catch (err) { notify(err.message, true); }
+    return;
+  }
+
+  // Teacher selects presenter group from Star Highlights panel
+  const setPresBtn = e.target.closest('[data-set-presenter]');
+  if (setPresBtn && !setPresBtn.disabled && selectedSessionId) {
+    const gid = setPresBtn.dataset.setPresenter;
+    try {
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, presenterGroupId: gid });
+      notify(`ตั้งกลุ่ม ${gid} เป็นตัวแทนพรีเซนต์หน้าห้องแล้ว`);
+      await refresh(true);
+    } catch (err) { notify(err.message, true); }
+    return;
+  }
+
+  // 1-click present winning group on Projector with privacy mask ON
+  const presGrpBtn = e.target.closest('[data-present-group]');
+  if (presGrpBtn && selectedSessionId) {
+    const gid = presGrpBtn.dataset.presentGroup;
+    try {
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, presenterGroupId: gid, projectorMode: 'GROUP', projectorGroupId: gid, projectorMaskHeader: true });
+      projectorSplitFull = true;
+      wsZoomState = null;
+      view = 'projector';
+      location.hash = 'projector';
+      await refresh(true);
+      await loadProjectorGroupImages(gid);
+      schedulePoll();
+    } catch (err) { notify(err.message, true); }
+    return;
+  }
+
+  // 1-click Fullscreen 2-page Side-by-Side Viewer from Teacher 8-Team Aura Board
+  const presSplitBtn = e.target.closest('[data-present-split]');
+  if (presSplitBtn && selectedSessionId) {
+    const gid = presSplitBtn.dataset.presentSplit;
+    try {
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'GROUP', projectorGroupId: gid, projectorMaskHeader: true });
+      projectorSplitFull = true;
+      projectorClockFull = false;
+      wsZoomState = null;
+      view = 'projector';
+      location.hash = 'projector';
+      await refresh(true);
+      await loadProjectorGroupImages(gid);
+      schedulePoll();
+    } catch (err) { notify(err.message, true); }
+    return;
+  }
+
+  // 1-click Fullscreen 2-page Side-by-Side Viewer directly from Projector 8-Team Wall or Fullscreen Switcher
+  const openSplitBtn = e.target.closest('[data-open-split-group], [data-split-switch-group]');
+  if (openSplitBtn && !openSplitBtn.disabled && selectedSessionId) {
+    const gid = openSplitBtn.dataset.openSplitGroup || openSplitBtn.dataset.splitSwitchGroup;
+    try {
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'GROUP', projectorGroupId: gid });
+      projectorSplitFull = true;
+      wsZoomState = null;
+      await refresh(true);
+      await loadProjectorGroupImages(gid);
+    } catch (err) { notify(err.message, true); }
+    return;
+  }
+
+  // Projector interactive worksheet zoom (opens zoomed high-res viewer for Page 1 or Page 2)
+  const projZoomBtn = e.target.closest('[data-proj-zoom-page]');
+  if (projZoomBtn && projection?.selectedGroup) {
+    const pg = Number(projZoomBtn.dataset.projZoomPage);
+    const src = projectorImages['page' + pg];
+    if (src) {
+      wsZoomState = {
+        title: `ใบงาน A · กลุ่ม ${projection.selectedGroup.groupId} · หน้า ${pg}`,
+        src,
+        scale: 1.5,
+        maskHeader: Boolean(projection.session?.projectorMaskHeader)
+      };
+      render();
+    }
+    return;
+  }
+  const wsZoomScaleBtn = e.target.closest('[data-ws-zoom-scale]');
+  if (wsZoomScaleBtn && wsZoomState) {
+    wsZoomState.scale = Math.max(1, Math.min(2.5, Number(wsZoomScaleBtn.dataset.wsZoomScale) || 1));
+    render();
+    return;
+  }
+  const wsZoomStepBtn = e.target.closest('[data-ws-zoom-step]');
+  if (wsZoomStepBtn && wsZoomState) {
+    const next = Math.round((wsZoomState.scale + Number(wsZoomStepBtn.dataset.wsZoomStep)) * 100) / 100;
+    wsZoomState.scale = Math.max(1, Math.min(2.5, next));
+    render();
+    return;
+  }
+
+  // Student / Teacher interactive modal zoom controls (100% - 250%)
+  const modalZoomScaleBtn = e.target.closest('[data-modal-zoom-scale], [data-modal-zoom-step]');
+  if (modalZoomScaleBtn) {
+    const frame = $('#modalZoomFrame');
+    if (frame) {
+      let sc = Number(frame.dataset.scale || 1);
+      if (modalZoomScaleBtn.dataset.modalZoomScale) sc = Number(modalZoomScaleBtn.dataset.modalZoomScale);
+      else sc = Math.round((sc + Number(modalZoomScaleBtn.dataset.modalZoomStep)) * 100) / 100;
+      sc = Math.max(1, Math.min(2.5, sc));
+      frame.dataset.scale = String(sc);
+      frame.style.width = `${Math.round(sc * 100)}%`;
+      const lbl = $('#modalZoomLabel');
+      if (lbl) lbl.textContent = `${Math.round(sc * 100)}%`;
+      document.querySelectorAll('[data-modal-zoom-scale]').forEach(b => {
+        b.classList.toggle('active', Math.abs(Number(b.dataset.modalZoomScale) - sc) < 0.05);
+      });
+    }
+    return;
+  }
+
+  // Teacher edit group members modal (wires v2_teacherUpdateGroup!)
+  const editGrpMemBtn = e.target.closest('[data-edit-group-members]');
+  if (editGrpMemBtn) {
+    openTeacherEditGroupModal(editGrpMemBtn.dataset.editGroupMembers);
+    return;
+  }
+
+  // Student optional extra peer review controls
+  const pickExtraPeer = e.target.closest('[data-pick-extra-peer]');
+  if (pickExtraPeer) {
+    groupUi.extraTargetGroupId = pickExtraPeer.dataset.pickExtraPeer;
+    groupUi.extraPeerImages = [null, null];
+    groupUi.extraReviewStars = 0;
+    groupUi.extraReviewComment = '';
+    groupUi.pendingExtraReview = null;
+    render();
+    return;
+  }
+  const pickExtraStar = e.target.closest('[data-pick-extra-stars]');
+  if (pickExtraStar) {
+    groupUi.extraReviewStars = Number(pickExtraStar.dataset.pickExtraStars);
+    render();
+    return;
+  }
+  const zoomExtraPeer = e.target.closest('[data-zoom-extra-peer]');
+  if (zoomExtraPeer) {
+    const pg = Number(zoomExtraPeer.dataset.zoomExtraPeer);
+    const src = groupUi.extraPeerImages[pg - 1];
+    if (src) openZoomModal(`ผลงานกลุ่ม ${esc(groupUi.extraTargetGroupId)} · หน้า ${pg}`, src);
+    return;
+  }
+
+  // Full-size interactive image zoom modal (inspect photo clarity & zoom handwriting)
   const zoomOwnBtn = e.target.closest('[data-zoom-preview]');
   if (zoomOwnBtn) {
     const pg = Number(zoomOwnBtn.dataset.zoomPreview);
     const src = groupUi.stagedPreviews[pg - 1];
-    if (src) {
-      modal(`ตรวจสอบความชัด · ใบงาน A หน้า ${pg}`, `<img class="zoom-modal-img" src="${src}" alt="ภาพใบงานหน้า ${pg}">`, btn('ปิด', 'dismiss'));
-    }
+    if (src) openZoomModal(`ตรวจสอบความชัด · ใบงาน A หน้า ${pg}`, src);
     return;
   }
   const zoomPeerBtn = e.target.closest('[data-zoom-peer]');
   if (zoomPeerBtn) {
     const pg = Number(zoomPeerBtn.dataset.zoomPeer);
     const src = groupUi.peerImages[pg - 1];
-    if (src) {
-      modal(`ผลงานกลุ่มเพื่อน · หน้า ${pg}`, `<img class="zoom-modal-img" src="${src}" alt="ผลงานกลุ่มเพื่อนหน้า ${pg}">`, btn('ปิด', 'dismiss'));
-    }
+    if (src) openZoomModal(`ผลงานกลุ่มเพื่อน · หน้า ${pg}`, src);
     return;
   }
   const zoomSrcEl = e.target.closest('[data-zoom-src]');
@@ -2448,7 +3395,7 @@ document.addEventListener('click', async e => {
     if (key.startsWith('demo:') && typeof demoState !== 'undefined') {
       const pg = Number(key.split(':')[1]);
       const src = demoState?.group?.pages?.[pg - 1];
-      if (src) modal(`ตรวจสอบความชัด (DEMO) · หน้า ${pg}`, `<img class="zoom-modal-img" src="${src}" alt="ใบงานจำลองหน้า ${pg}">`, btn('ปิด', 'dismiss'));
+      if (src) openZoomModal(`ตรวจสอบความชัด (DEMO) · หน้า ${pg}`, src);
     }
     return;
   }
@@ -2613,6 +3560,9 @@ document.addEventListener('click', async e => {
     const run = async () => {
       try {
         await rpc('v2_setPhase', { sessionId: selectedSessionId, phase: target });
+        const recTab = ML_TEACHING_GUIDE[target]?.tab;
+        if (recTab) teacherTab = recTab;
+        lastSyncedPhaseKey = `${selectedSessionId}:${target}`;
         dismiss();
         notify('เปลี่ยนสถานะกิจกรรมเรียบร้อยแล้ว');
         await refresh(true);
@@ -2747,6 +3697,83 @@ document.addEventListener('click', async e => {
     return;
   }
 
+  // 1-click Teacher Quick Delete of a specific Worksheet A page (from 8-team board, inline preview, or fullscreen split!)
+  const quickDelPageBtn = e.target.closest('[data-quick-delete-group]');
+  if (quickDelPageBtn && selectedSessionId) {
+    const gid = quickDelPageBtn.dataset.quickDeleteGroup;
+    const pg = Number(quickDelPageBtn.dataset.quickDeletePage);
+    modal(`ลบภาพใบงาน A หน้า ${pg} (กลุ่ม ${esc(gid)})`, `
+      <p>ต้องการลบเฉพาะภาพ <strong>หน้า ${pg}</strong> ของกลุ่ม <strong>${esc(gid)}</strong> เพื่อให้กลุ่มนี้ถ่ายส่งใหม่ใช่ไหม?</p>
+      <div class="inline-notice" style="margin-top:10px">ภาพหน้า ${pg === 1 ? 2 : 1} จะยังคงอยู่เหมือนเดิม · เมื่อนักเรียนรีเฟรชหน้าเว็บ ภาพหน้า ${pg} จะหายไปและกลุ่ม ${esc(gid)} สามารถโพสใหม่เฉพาะรูปหน้า ${pg} ได้ทันที</div>
+    `, `${btn('ยกเลิก', 'dismiss')}<button class="button danger" id="confirmQuickDeletePageBtn">${icon('trash')} ยืนยันลบภาพหน้า ${pg}</button>`);
+    $('#confirmQuickDeletePageBtn').onclick = async () => {
+      const b = $('#confirmQuickDeletePageBtn');
+      b.disabled = true;
+      try {
+        await rpc('v2_teacherDeleteGroupPage', { sessionId: selectedSessionId, groupId: gid, page: pg });
+        if (projectorImages.groupId === gid) projectorImages['page' + pg] = null;
+        if (wsZoomState) wsZoomState = null;
+        dismiss();
+        notify(`ลบภาพหน้า ${pg} ของกลุ่ม ${gid} แล้ว · นักเรียนรีเฟรชเพื่อส่งใหม่เฉพาะหน้านั้นได้เลย`);
+        await refresh(true);
+      } catch (err) {
+        notify(err.message, true);
+        b.disabled = false;
+      }
+    };
+    return;
+  }
+
+  // Teacher Free Delete of a Peer Review (allows source group to re-vote cleanly)
+  const delRevBtn = e.target.closest('[data-delete-review]');
+  if (delRevBtn && selectedSessionId) {
+    const reviewId = delRevBtn.dataset.deleteReview;
+    modal('ลบผลโหวตดาวของกลุ่มเพื่อน', `
+      <p>ต้องการลบผลโหวตดาวรายการนี้ใช่ไหม?</p>
+      <p class="muted" style="margin-top:8px;font-size:13px">ยอดดาวของกลุ่มปลายทางจะลดลงทันที และกลุ่มต้นทางจะสามารถส่งโหวตใหม่ได้ 1 ครั้ง</p>
+    `, `${btn('ยกเลิก', 'dismiss')}<button class="button danger" id="confirmDeleteReviewBtn">${icon('trash')} ยืนยันลบผลโหวตนี้</button>`);
+    $('#confirmDeleteReviewBtn').onclick = async () => {
+      const b = $('#confirmDeleteReviewBtn');
+      b.disabled = true;
+      try {
+        await rpc('v2_teacherDeleteReview', { sessionId: selectedSessionId, reviewId });
+        dismiss();
+        notify('ลบผลโหวตดาวเรียบร้อยแล้ว');
+        await refresh(true);
+      } catch (err) {
+        notify(err.message, true);
+        b.disabled = false;
+      }
+    };
+    return;
+  }
+
+  // Teacher Free Delete of a student's Precheck or Postcheck submission
+  const delSubBtn = e.target.closest('[data-delete-submission]');
+  if (delSubBtn && selectedSessionId) {
+    const sid = delSubBtn.dataset.deleteSubmission;
+    const target = delSubBtn.dataset.deleteTarget;
+    const label = target === 'post' ? 'Postcheck + Exit Ticket' : 'Precheck + Predict';
+    modal(`ลบคำตอบ ${label} (รหัส ${esc(sid)})`, `
+      <p>ต้องการลบคำตอบ <strong>${label}</strong> ของนักเรียนรหัส <strong>${esc(sid)}</strong> ใช่ไหม?</p>
+      <p class="muted" style="margin-top:8px;font-size:13px">หลังลบแล้ว นักเรียนสามารถรีเฟรชหน้าเว็บเพื่อเข้าทำและส่งคำตอบใหม่ได้ (ขณะที่กิจกรรมยังเปิดอยู่)</p>
+    `, `${btn('ยกเลิก', 'dismiss')}<button class="button danger" id="confirmDeleteSubBtn">${icon('trash')} ยืนยันลบคำตอบ</button>`);
+    $('#confirmDeleteSubBtn').onclick = async () => {
+      const b = $('#confirmDeleteSubBtn');
+      b.disabled = true;
+      try {
+        await rpc('v2_teacherDeleteSubmission', { sessionId: selectedSessionId, studentId: sid, target });
+        dismiss();
+        notify(`ลบคำตอบ ${label} ของรหัส ${sid} เรียบร้อยแล้ว`);
+        await refresh(true);
+      } catch (err) {
+        notify(err.message, true);
+        b.disabled = false;
+      }
+    };
+    return;
+  }
+
   const teacherDelModalBtn = e.target.closest('[data-teacher-delete-group]');
   if (teacherDelModalBtn) {
     const gid = teacherDelModalBtn.dataset.teacherDeleteGroup;
@@ -2754,7 +3781,8 @@ document.addEventListener('click', async e => {
     teacherDelModalBtn.disabled = true;
     try {
       await rpc('v2_teacherDeleteGroupPage', { sessionId: selectedSessionId, groupId: gid, page: pg });
-      notify(`ลบภาพใบงาน A หน้า ${pg} ของกลุ่ม ${gid} เรียบร้อยแล้ว`);
+      if (projectorImages.groupId === gid) projectorImages['page' + pg] = null;
+      notify(`ลบภาพใบงาน A หน้า ${pg} ของกลุ่ม ${gid} แล้ว (นักเรียนส่งใหม่เฉพาะหน้านั้นได้เลย)`);
       await refresh(true);
       await openTeacherGroupImageModal(gid);
     } catch (err) {
@@ -2832,6 +3860,10 @@ document.addEventListener('click', async e => {
   const projModeBtn = e.target.closest('[data-proj-mode]');
   if (projModeBtn) {
     try {
+      if (projModeBtn.dataset.projMode !== 'GROUP') {
+        projectorSplitFull = false;
+        wsZoomState = null;
+      }
       await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: projModeBtn.dataset.projMode });
       await refresh(true);
     } catch (err) { notify(err.message, true); }
@@ -2987,6 +4019,81 @@ document.addEventListener('click', async e => {
       }
       render();
     }
+    else if (action === 'loadExtraPeerImages') {
+      if (!groupUi.extraTargetGroupId || !studentClaim) return;
+      notify(`กำลังโหลดภาพผลงานกลุ่ม ${groupUi.extraTargetGroupId}...`);
+      groupUi.extraPeerImages = [null, null];
+      for (const pg of [1, 2]) {
+        try {
+          const img = await rpc('v2_getGroupImage', {
+            sessionId: studentClaim.sessionId,
+            studentId: studentClaim.studentId,
+            claimToken: studentClaim.claimToken,
+            groupId: groupUi.extraTargetGroupId,
+            page: pg
+          });
+          groupUi.extraPeerImages[pg - 1] = img.dataUrl;
+        } catch {}
+      }
+      render();
+    }
+    else if (action === 'openLessonMap') { openLessonMapModal(); }
+    else if (action === 'pickRandomTopGroup') {
+      const sh = (view === 'projector' ? projection?.starHighlights : dashboard?.starHighlights) || {};
+      const pool = sh.topGroupIds?.length ? sh.topGroupIds : [];
+      if (!pool.length) { notify('ยังไม่มีกลุ่มที่ได้รับโหวตดาว', true); return; }
+      const chosen = pool[Math.floor(Math.random() * pool.length)];
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, presenterGroupId: chosen });
+      notify(`สุ่มได้กลุ่ม ${chosen} เป็นตัวแทนพรีเซนต์หน้าห้อง!`);
+      await refresh(true);
+    }
+    else if (action === 'toggleWrenchReveal') {
+      const cur = Boolean(projection?.session?.projectorWrenchReveal);
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorWrenchReveal: !cur });
+      await refresh(true);
+    }
+    else if (action === 'toggleClockFullscreen') {
+      projectorClockFull = !projectorClockFull;
+      if (projectorClockFull) { projectorSplitFull = false; wsZoomState = null; }
+      render();
+    }
+    else if (action === 'toggleSplitFullscreen') {
+      projectorSplitFull = !projectorSplitFull;
+      wsZoomState = null;
+      if (projectorSplitFull) projectorClockFull = false;
+      render();
+    }
+    else if (action === 'closeWsZoom') {
+      wsZoomState = null;
+      render();
+    }
+    else if (action === 'refreshBoard') {
+      await refresh(true);
+      if (view === 'projector' && projection?.selectedGroup?.groupId) {
+        await loadProjectorGroupImages(projection.selectedGroup.groupId);
+      }
+      notify('อัปเดตสถานะงานกลุ่มและยอดดาวออร่าล่าสุดแล้ว');
+    }
+    else if (action === 'openProjectorBoard') {
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'GROUP', projectorMaskHeader: true });
+      projectorSplitFull = false;
+      projectorClockFull = false;
+      wsZoomState = null;
+      view = 'projector';
+      location.hash = 'projector';
+      await refresh(true);
+      schedulePoll();
+    }
+    else if (action === 'openFullscreenClock') {
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'STATUS' });
+      projectorClockFull = true;
+      projectorSplitFull = false;
+      wsZoomState = null;
+      view = 'projector';
+      location.hash = 'projector';
+      await refresh(true);
+      schedulePoll();
+    }
     else if (action === 'openCreateSession') { await openCreateSessionModal(); }
     else if (action === 'openProjector') { view = 'projector'; location.hash = 'projector'; await refresh(true); schedulePoll(); }
     else if (action === 'projectPredict') {
@@ -2994,7 +4101,7 @@ document.addEventListener('click', async e => {
       view = 'projector'; location.hash = 'projector';
       await refresh(true); schedulePoll();
     }
-    else if (action === 'goTeacher') { view = 'teacher'; location.hash = 'teacher'; await refresh(true); schedulePoll(); }
+    else if (action === 'goTeacher') { projectorClockFull = false; projectorSplitFull = false; wsZoomState = null; view = 'teacher'; location.hash = 'teacher'; await refresh(true); schedulePoll(); }
     else if (action === 'toggleAutoPoll') { teacherAutoPoll = !teacherAutoPoll; render(); schedulePoll(); }
     else if (action === 'resetSim') {
       const exp = dashboard?.session?.predictSpec?.expectedPosCm ?? projection?.predictExpectedPosCm ?? 70;
@@ -3046,7 +4153,9 @@ document.addEventListener('click', async e => {
       await refresh(true);
     }
     else if (action === 'toggleProjMask') {
-      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMaskHeader: !projection.session.projectorMaskHeader });
+      const nextMask = !projection.session.projectorMaskHeader;
+      await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMaskHeader: nextMask });
+      if (wsZoomState) wsZoomState.maskHeader = nextMask;
       await refresh(true);
     }
     else if (action === 'previewRoster') {
@@ -3202,7 +4311,14 @@ document.addEventListener('change', async e => {
 $('#teacherEntry').onclick = openTeacherLogin;
 $('#menuToggleBtn').onclick = () => setDrawer(!drawerOpen);
 $('#drawerBackdrop').onclick = () => setDrawer(false);
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && drawerOpen) setDrawer(false); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (wsZoomState) { wsZoomState = null; render(); return; }
+    if (projectorSplitFull) { projectorSplitFull = false; render(); return; }
+    if (projectorClockFull) { projectorClockFull = false; render(); return; }
+    if (drawerOpen) setDrawer(false);
+  }
+});
 $('#homeLink').onclick = async e => {
   e.preventDefault();
   view = 'rooms';

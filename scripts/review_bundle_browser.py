@@ -102,6 +102,12 @@ def main():
             assert t_page.locator('#csPreviewDiagram svg').is_visible()
             t_page.locator('#csSubmitBtn').click()
             t_page.locator('[data-next-phase="PRE_OPEN"]').wait_for()
+            assert t_page.locator('#teacherCopilotBox').is_visible()
+            # Test 60-min Lesson Map modal opens & closes cleanly
+            t_page.locator('[data-action="openLessonMap"]').click()
+            t_page.locator('#modal[open]').wait_for()
+            assert 'ผังการสอน 60 นาที' in t_page.locator('#modalBody').inner_text()
+            t_page.locator('#modal [data-action="dismiss"]').first.click()
             t_page.locator('.subtab[data-teacher-tab="overview"]').click()
             t_page.wait_for_timeout(250)
             check_no_overflow(t_page, 'teacher-prep-1440')
@@ -135,14 +141,7 @@ def main():
             check_no_overflow(s_page, 'student-menus-390')
             s_page.screenshot(path=str(ARTIFACTS / 'v2-student-menus-390.png'), full_page=True)
 
-            # 3. Teacher opens PRE_OPEN
-            t_page.locator('[data-next-phase="PRE_OPEN"]').click()
-            t_page.locator('#confirmPhaseBtn').click()
-            t_page.locator('[data-next-phase="PRE_CLOSED"]').wait_for()
-
-            # 4. Student enters 5-digit leading-zero ID, edits display name, confirms, does Q1-Q3 + Q4 Predict
-            s_page.locator('[data-action="refresh"]').click()
-            s_page.wait_for_timeout(250)
+            # 3. Student checks in DURING PREP (waiting room before 3-min timer starts!), then teacher opens PRE_OPEN
             s_page.locator('[data-open-menu="pre"]').click()
             s_page.locator('#studentIdInput').fill('00101')
             s_page.locator('#lookupBtn').click()
@@ -151,7 +150,14 @@ def main():
             s_page.locator('[data-action="toggleEditDisplay"]').click()
             s_page.locator('#editFirst').fill('สมชายแก้ไข')
             s_page.locator('#confirmIdBtn').click()
+            assert 'เช็กชื่อเรียบร้อยแล้ว' in s_page.locator('.stage').inner_text()
 
+            t_page.locator('[data-next-phase="PRE_OPEN"]').click()
+            t_page.locator('#confirmPhaseBtn').click()
+            t_page.locator('[data-next-phase="PRE_CLOSED"]').wait_for()
+
+            # 4. Waiting student refreshes (or auto-polls) straight into Precheck + Predict without re-login!
+            s_page.locator('[data-action="refresh"]').click()
             s_page.locator('#preQuizForm').wait_for()
             assert s_page.locator('.predict-svg-wrap svg').is_visible()
             # Ensure NO answer key text leaked into bundle HTML, student DOM, or student network snapshot!
@@ -324,6 +330,12 @@ def main():
             s_page.locator('[data-action="loadPeerImages"]').wait_for()
             s_page.locator('[data-action="loadPeerImages"]').click()
             s_page.wait_for_timeout(350)
+            # Test student interactive zoom modal on peer worksheet!
+            s_page.locator('button[data-zoom-peer="1"]').click()
+            s_page.locator('#modalZoomFrame').wait_for()
+            s_page.locator('[data-modal-zoom-scale="1.5"]').click()
+            assert s_page.locator('#modalZoomLabel').inner_text().strip() == '150%'
+            s_page.locator('#modal [data-action="dismiss"]').first.click()
             s_page.locator('[data-pick-stars="3"]').click()
             s_page.locator('#reviewComment').fill('วิธีคำนวณสมดุลโมเมนต์และเหตุผลครบถ้วนชัดเจน')
             s_page.screenshot(path=str(ARTIFACTS / 'v2-student-peer-review-390.png'), full_page=True)
@@ -335,16 +347,87 @@ def main():
             t_page.locator('#confirmPhaseBtn').click()
             t_page.locator('[data-next-phase="B_PRACTICE"]').wait_for()
 
-            # Teacher views Groups tab & projects G01 with privacy mask
+            # Verify 60-min visual Guideline Strip highlights current stage on Teacher Dashboard
+            t_page.locator('#teacherGuidelineStrip .guide-step.current').wait_for()
+
+            # Teacher views Groups tab, checks 8-Team Live Aura Board (.aura-leader on G02!) & Fullscreen 2-Page Split + Zoom!
             t_page.locator('.subtab[data-teacher-tab="groups"]').click()
+            t_page.locator('#presenterSummaryPanel').wait_for()
+            t_page.locator('#presenterSummaryPanel .team-card.aura-leader').wait_for()
+            assert 'G02' in t_page.locator('#presenterSummaryPanel .team-card.aura-leader').inner_text()
+            t_page.screenshot(path=str(ARTIFACTS / 'v2-teacher-8team-aura-1440.png'), full_page=True)
+
+            # 1-click Fullscreen Side-by-Side 2-Page Viewer for G01 -> verify left/right pages + privacy mask + interactive Zoom!
+            t_page.locator('[data-present-split="G01"]').click()
+            t_page.locator('#wsFullscreenOverlay').wait_for()
+            t_page.locator('#wsFullscreenOverlay .ws-split-pane img').nth(1).wait_for()
+            t_page.locator('#wsFullscreenOverlay .privacy-mask-bar').first.wait_for()
+            t_page.screenshot(path=str(ARTIFACTS / 'v2-projector-split-2page-1440.png'), full_page=False)
+            t_page.locator('#wsFullscreenOverlay [data-proj-zoom-page="1"]').first.click()
+            t_page.locator('#wsZoomOverlay').wait_for()
+            t_page.locator('#wsZoomOverlay [data-ws-zoom-scale="2"]').click()
+            t_page.screenshot(path=str(ARTIFACTS / 'v2-projector-zoom-1440.png'), full_page=False)
+            t_page.locator('#wsZoomOverlay [data-action="closeWsZoom"]').click()
+            t_page.locator('#wsZoomOverlay').wait_for(state='detached')
+
+            # Teacher deletes ONLY Page 2 of FINALIZED G01 directly from Fullscreen Split Viewer!
+            # Page 1 stays intact; student refreshes, sees Page 2 missing, uploads ONLY Page 2 & re-finalizes!
+            t_page.locator('#wsFullscreenOverlay [data-quick-delete-group="G01"][data-quick-delete-page="2"]').click()
+            t_page.locator('#confirmQuickDeletePageBtn').wait_for()
+            t_page.locator('#confirmQuickDeletePageBtn').click()
+            t_page.wait_for_timeout(350)
+            assert 'ยังไม่มีภาพหน้า 2' in t_page.locator('#wsFullscreenOverlay').inner_text()
+            assert t_page.locator('#wsFullscreenOverlay .ws-split-pane img').count() == 1
+
+            s_page.locator('[data-action="goRoom"]').first.click()
+            s_page.locator('[data-open-menu="group"]').click()
+            s_page.locator('input[data-upload-page="2"]').wait_for(state='attached')
+            assert 'ครูได้ลบภาพใบงาน A หน้า 2 ของกลุ่ม G01 เพื่อให้ถ่ายส่งใหม่' in s_page.locator('body').inner_text()
+            assert s_page.locator('[data-action="finalizeGroupUpload"]').is_disabled(), 'Finalize must wait for page 2 retake'
+            s_page.locator('input[data-upload-page="2"]').set_input_files(str(img2))
+            s_page.wait_for_timeout(450)
+            s_page.locator('[data-action="finalizeGroupUpload"]').click()
+            s_page.locator('.receipt').wait_for()
+            assert 'GRP-' in s_page.locator('.receipt').inner_text()
+
+            # Teacher clicks Refresh inside Fullscreen Split Viewer -> Page 2 reappears immediately!
+            t_page.locator('#wsFullscreenOverlay [data-action="refreshBoard"]').click()
+            t_page.locator('#wsFullscreenOverlay .ws-split-pane img').nth(1).wait_for()
+
+            # Close split back to Projector 8-Team Aura Wall & verify golden aura card on Projector (zero PII!)
+            t_page.locator('#wsFullscreenOverlay [data-action="toggleSplitFullscreen"]').click()
+            t_page.locator('#wsFullscreenOverlay').wait_for(state='detached')
+            t_page.locator('#projectorTeamBoard .team-card.aura-leader').wait_for()
+            t_page.screenshot(path=str(ARTIFACTS / 'v2-projector-8team-aura-1440.png'), full_page=True)
+            t_page.locator('[data-action="goTeacher"]').click()
+            t_page.locator('[data-next-phase="B_PRACTICE"]').wait_for()
+
+            # Also verify legacy table [data-project-group="G01"] still opens Projector preview cleanly with privacy mask
             t_page.locator('[data-project-group="G01"]').click()
             t_page.locator('.privacy-mask-bar').first.wait_for()
             t_page.screenshot(path=str(ARTIFACTS / 'v2-projector-group-mask-1440.png'), full_page=True)
             t_page.locator('[data-action="goTeacher"]').click()
             t_page.locator('[data-next-phase="B_PRACTICE"]').wait_for()
 
-            # 8. B_PRACTICE -> POST_OPEN -> Student Postcheck + Exit Ticket -> Teacher Paired Outcomes
+            # 8. B_PRACTICE (verify Wrench SVG + 3-min timer start on Projector!) -> POST_OPEN -> Student Postcheck + Exit Ticket -> Teacher Paired Outcomes
             t_page.locator('[data-next-phase="B_PRACTICE"]').click()
+            t_page.locator('[data-next-phase="POST_OPEN"]').wait_for()
+            t_page.locator('[data-quick-projector="STATUS"]').click()
+            t_page.locator('[data-action="toggleWrenchReveal"]').wait_for()
+            t_page.locator('[data-action="toggleWrenchReveal"]').click()
+            t_page.wait_for_timeout(200)
+            t_page.locator('[data-timer-action="start"]').click()
+            t_page.locator('.huge-time').wait_for()
+            t_page.screenshot(path=str(ARTIFACTS / 'v2-projector-wrench-1440.png'), full_page=True)
+            # Test Fullscreen Giant Clock expand + pause/freeze without ending activity!
+            t_page.locator('[data-action="toggleClockFullscreen"]').click()
+            t_page.locator('#clockFullscreenOverlay').wait_for()
+            t_page.screenshot(path=str(ARTIFACTS / 'v2-projector-clock-fullscreen-1440.png'), full_page=True)
+            t_page.locator('#clockFullscreenOverlay [data-timer-action="pause"]').click()
+            t_page.locator('#clockFullscreenOverlay [data-timer-action="resume"]').wait_for()
+            t_page.locator('#clockFullscreenOverlay [data-action="toggleClockFullscreen"]').click()
+            t_page.locator('#clockFullscreenOverlay').wait_for(state='detached')
+            t_page.locator('[data-action="goTeacher"]').click()
             t_page.locator('[data-next-phase="POST_OPEN"]').wait_for()
             t_page.locator('[data-next-phase="POST_OPEN"]').click()
             t_page.locator('#confirmPhaseBtn').click()

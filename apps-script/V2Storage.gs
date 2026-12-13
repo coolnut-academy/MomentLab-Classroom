@@ -7,8 +7,15 @@
 var ML_SCHEMA_VERSION = 'ML_V2_0';
 var ML_CONFIG_VERSION = '2026.12.07-v2.0';
 var ML_DEFAULT_MAX_SESSIONS = 10;
-var ML_DEFAULT_PRE_MS = 360000;   // 6 minutes (Precheck Q1-3 + Predict Q4)
+var ML_DEFAULT_PRE_MS = 180000;   // 3 minutes (Precheck Q1-3 + Predict Q4 — aligned with 60-min script)
 var ML_DEFAULT_POST_MS = 300000;  // 5 minutes (Postcheck Q1-4 + Exit Ticket 5-6)
+var ML_ACTIVITY_TIMER_DEFAULTS_MS = {
+  GROUP_REGISTER: 1080000,        // 18 minutes (Worksheet A lab + group registration)
+  GROUP_UPLOAD: 120000,           // 2 minutes (Worksheet A 2-page photo upload)
+  PEER_REVIEW: 240000,            // 4 minutes (Peer rubric + Web star voting)
+  B_PRACTICE: 180000              // 3 minutes (Worksheet B starter practice after wrench chat)
+};
+var ML_SOFT_TIMED_PHASES = ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'B_PRACTICE'];
 var ML_CLAIM_TTL_MS = 21600000;   // 6 hours
 
 var ML_CLASSROOMS = [
@@ -494,15 +501,14 @@ function mlAudit_(book, sessionId, actorRole, action, entityKey, detail) {
   }, ['event_id', 'session_id', 'entity_key']);
 }
 
-/** Effective server-authoritative phase considering server deadline. */
-function mlEffectivePhase_(session, nowMs) {
+/**
+ * Effective server-authoritative phase.
+ * Timers act purely as classroom pacing cues and NEVER auto-close or auto-advance;
+ * only the teacher explicitly closing or advancing a phase ends an activity.
+ */
+function mlEffectivePhase_(session) {
   if (!session) return null;
-  var now = nowMs == null ? mlNow_() : nowMs;
-  var p = String(session.phase || 'PREP');
-  var dl = mlParseNullableNum_(session.phase_deadline);
-  if (p === 'PRE_OPEN' && dl !== null && now >= dl) return 'PRE_CLOSED';
-  if (p === 'POST_OPEN' && dl !== null && now >= dl) return 'POST_CLOSED';
-  return p;
+  return String(session.phase || 'PREP');
 }
 
 function mlHydrateSession_(row) {
@@ -590,6 +596,8 @@ function mlPublicSessionView_(s, isTeacher) {
     createdAt: s.created_at,
     archivedAt: s.archived_at,
     phaseDeadline: s.phase_deadline,
+    timerPausedRemainingMs: cfg.timerPausedRemainingMs != null ? Number(cfg.timerPausedRemainingMs) : null,
+    timerDurationMs: cfg.timerDurationMs != null ? Number(cfg.timerDurationMs) : null,
     serverNow: now,
     contentVersion: s.content_version,
     groupCount: s.group_count,
@@ -604,6 +612,8 @@ function mlPublicSessionView_(s, isTeacher) {
     projectorRevealStep: Number(cfg.projectorRevealStep || 0),
     projectorGroupId: cfg.projectorGroupId || null,
     projectorMaskHeader: cfg.projectorMaskHeader !== false,
+    presenterGroupId: cfg.presenterGroupId || null,
+    projectorWrenchReveal: Boolean(cfg.projectorWrenchReveal),
     isArchived: eff === 'ARCHIVED',
     lifecycleStatus: s.lifecycle_status
   };
@@ -981,6 +991,10 @@ function mlCreateSession_(book, data) {
       projectorRevealStep: 0,
       projectorGroupId: null,
       projectorMaskHeader: true,
+      presenterGroupId: null,
+      projectorWrenchReveal: false,
+      timerPausedRemainingMs: null,
+      timerDurationMs: null,
       teacherReviewPending: true
     },
     lifecycle_status: 'CREATING',
@@ -1246,17 +1260,31 @@ function mlSetPhase_(book, data) {
       s.config.editUnlockedGroups = [];
     }
   }
+  s.config.timerPausedRemainingMs = null;
   if (target === 'PRE_OPEN') {
     s.phase_deadline = now + s.pre_duration_ms;
+    s.config.timerDurationMs = s.pre_duration_ms;
   } else if (target === 'POST_OPEN') {
     s.phase_deadline = now + s.post_duration_ms;
+    s.config.timerDurationMs = s.post_duration_ms;
+  } else if (target === 'GROUP_REGISTER' || target === 'GROUP_UPLOAD' || target === 'PEER_REVIEW') {
+    var actMs = ML_ACTIVITY_TIMER_DEFAULTS_MS[target];
+    s.phase_deadline = data.startTimer === false ? null : (now + actMs);
+    s.config.timerDurationMs = data.startTimer === false ? null : actMs;
+  } else if (target === 'B_PRACTICE') {
+    // Starts untimed for wrench discussion; teacher starts 3-min Worksheet B timer when ready
+    s.phase_deadline = data.startTimer === true ? (now + ML_ACTIVITY_TIMER_DEFAULTS_MS.B_PRACTICE) : null;
+    s.config.timerDurationMs = data.startTimer === true ? ML_ACTIVITY_TIMER_DEFAULTS_MS.B_PRACTICE : null;
   } else if (target === 'PRE_CLOSED' || target === 'POST_CLOSED') {
     s.phase_deadline = null;
+    s.config.timerDurationMs = null;
   } else if (target === 'ARCHIVED') {
     s.phase_deadline = null;
+    s.config.timerDurationMs = null;
     s.archived_at = now;
   } else {
     s.phase_deadline = null;
+    s.config.timerDurationMs = null;
   }
 
   mlUpsertTabRow_(book, ML_TABS.sessions, ML_HEADERS.sessions, function (r) {
@@ -1319,6 +1347,62 @@ function mlUpdateSessionConfig_(book, data) {
   }
   if (data.projectorMaskHeader !== undefined) {
     s.config.projectorMaskHeader = Boolean(data.projectorMaskHeader);
+  }
+  if (data.presenterGroupId !== undefined) {
+    s.config.presenterGroupId = data.presenterGroupId ? mlCleanText_(data.presenterGroupId, 16).toUpperCase() : null;
+  }
+  if (data.projectorWrenchReveal !== undefined) {
+    s.config.projectorWrenchReveal = Boolean(data.projectorWrenchReveal);
+  }
+  if (data.timerAction !== undefined) {
+    var tNow = mlNow_();
+    var act = String(data.timerAction || '').toLowerCase();
+    var isSoft = ML_SOFT_TIMED_PHASES.indexOf(eff) >= 0;
+    var isHardLive = (eff === 'PRE_OPEN' || eff === 'POST_OPEN');
+    var canTime = isSoft || isHardLive;
+    var defaultDurMs = eff === 'PRE_OPEN'
+      ? s.pre_duration_ms
+      : (eff === 'POST_OPEN' ? s.post_duration_ms : (ML_ACTIVITY_TIMER_DEFAULTS_MS[eff] || 180000));
+    if (!canTime) fail_('BAD_STATE');
+
+    if (act === 'start') {
+      var tMs = data.timerMs != null ? Number(data.timerMs) : defaultDurMs;
+      if (!Number.isInteger(tMs) || tMs < 30000 || tMs > 3600000) fail_('INVALID_REQUEST');
+      s.phase_deadline = tNow + tMs;
+      s.config.timerDurationMs = tMs;
+      s.config.timerPausedRemainingMs = null;
+    } else if (act === 'pause') {
+      var remPause = s.phase_deadline != null
+        ? Math.max(0, s.phase_deadline - tNow)
+        : (s.config.timerPausedRemainingMs != null ? Math.max(0, Number(s.config.timerPausedRemainingMs)) : 0);
+      s.phase_deadline = null;
+      s.config.timerPausedRemainingMs = remPause;
+      if (!s.config.timerDurationMs) s.config.timerDurationMs = Math.max(remPause, defaultDurMs);
+    } else if (act === 'resume') {
+      var remRes = s.config.timerPausedRemainingMs != null && Number(s.config.timerPausedRemainingMs) > 0
+        ? Number(s.config.timerPausedRemainingMs)
+        : defaultDurMs;
+      s.phase_deadline = tNow + remRes;
+      s.config.timerPausedRemainingMs = null;
+      if (!s.config.timerDurationMs || remRes > s.config.timerDurationMs) s.config.timerDurationMs = remRes;
+    } else if (act === 'extend') {
+      var extMs = data.extendMs != null ? Number(data.extendMs) : 60000;
+      if (!Number.isInteger(extMs) || extMs < 30000 || extMs > 900000) fail_('INVALID_REQUEST');
+      if (s.config.timerPausedRemainingMs != null && s.phase_deadline == null) {
+        s.config.timerPausedRemainingMs = Math.max(0, Number(s.config.timerPausedRemainingMs)) + extMs;
+        s.config.timerDurationMs = Math.max(Number(s.config.timerDurationMs || defaultDurMs), s.config.timerPausedRemainingMs);
+      } else {
+        s.phase_deadline = Math.max(tNow, s.phase_deadline || tNow) + extMs;
+        var newRem = s.phase_deadline - tNow;
+        s.config.timerDurationMs = Math.max(Number(s.config.timerDurationMs || defaultDurMs), newRem);
+        s.config.timerPausedRemainingMs = null;
+      }
+    } else if (act === 'stop') {
+      s.phase_deadline = null;
+      s.config.timerPausedRemainingMs = null;
+    } else {
+      fail_('INVALID_REQUEST');
+    }
   }
   // Allow changing predict spec ONLY in PREP before opening!
   if (data.predictLeftPosCm !== undefined && data.predictLeftPosCm !== null && data.predictLeftPosCm !== '') {

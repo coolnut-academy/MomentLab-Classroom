@@ -266,3 +266,83 @@ function renderPredictDiagram(spec, opts = {}) {
     </svg>
   </div>`;
 }
+
+/**
+ * Cartoon-realistic Wrench Torque/Moment comparison SVG for Stage 6 (B_PRACTICE discussion).
+ * Short wrench: 10 cm, 40 N -> M = 4.0 N·m
+ * Long wrench:  20 cm (2x arm) -> F = ? N (reveals 20 N when opts.revealed=true)
+ */
+function renderWrenchDiagram(opts = {}) {
+  const dark = Boolean(opts.dark);
+  const revealed = Boolean(opts.revealed);
+  const uid = 'wr' + Math.random().toString(36).slice(2, 7);
+  const bg = dark ? '#0a0d14' : '#ffffff';
+  const border = dark ? '#334155' : '#cbd5e1';
+  const textMain = dark ? '#ffffff' : '#0f172a';
+  const textMuted = dark ? '#cbd5e1' : '#334155';
+  const accent = dark ? '#38bdf8' : '#1d4ed8';
+  const forceCol1 = dark ? '#f87171' : '#dc2626';
+  const forceCol2 = revealed ? (dark ? '#4ade80' : '#15803d') : (dark ? '#fbbf24' : '#b45309');
+  const metal1 = dark ? '#94a3b8' : '#64748b';
+  const metal2 = dark ? '#cbd5e1' : '#94a3b8';
+
+  const nutX = 104;
+  const y1 = 92;
+  const y2 = 204;
+  const shortEndX = nutX + 158; // represents 10 cm
+  const longEndX = nutX + 316;  // represents 20 cm (exact 2x visual length)
+
+  return `<div class="predict-svg-wrap ${dark ? 'dark' : ''}">
+    <svg viewBox="0 0 640 278" role="img" aria-label="แผนภาพเปรียบเทียบประแจอันสั้นยาว 10 ซม. แรง 40 นิวตัน กับประแจอันยาวยาว 20 ซม.">
+      <title>เปรียบเทียบประแจขันน็อต 10 ซม. กับ 20 ซม.</title>
+      <defs>
+        <linearGradient id="${uid}_steel" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${metal2}"/>
+          <stop offset="50%" stop-color="${metal1}"/>
+          <stop offset="100%" stop-color="#475569"/>
+        </linearGradient>
+      </defs>
+      <rect x="4" y="4" width="632" height="270" rx="18" fill="${bg}" stroke="${border}" stroke-width="1.5"/>
+      <text x="24" y="28" fill="${accent}" font-size="13" font-weight="700" font-family="Prompt,Tahoma,sans-serif">เปรียบเทียบประแจขันน็อตตัวเดียวกัน (ต้องการโมเมนต์เท่ากัน)</text>
+      <text x="616" y="28" fill="${textMuted}" font-size="11" font-weight="600" text-anchor="end" font-family="Prompt,Tahoma,sans-serif">M = F × d</text>
+
+      <!-- Row 1: Short Wrench 10 cm, 40 N -->
+      <rect x="24" y="42" width="592" height="98" rx="14" fill="${dark ? '#111827' : '#f8fafc'}" stroke="${border}" stroke-width="1.2"/>
+      <text x="40" y="63" fill="${textMain}" font-size="12" font-weight="700" font-family="Prompt,Tahoma,sans-serif">1) ประแจอันสั้น · ยาว 10 ซม. (0.10 ม.)</text>
+      <!-- Wrench handle 10 cm -->
+      <rect x="${nutX + 12}" y="${y1 - 8}" width="${shortEndX - nutX - 12}" height="16" rx="8" fill="url(#${uid}_steel)" stroke="#334155" stroke-width="1.4"/>
+      <circle cx="${nutX}" cy="${y1}" r="18" fill="url(#${uid}_steel)" stroke="#334155" stroke-width="1.6"/>
+      <polygon points="${nutX - 9},${y1 - 5} ${nutX},${y1 - 10} ${nutX + 9},${y1 - 5} ${nutX + 9},${y1 + 5} ${nutX},${y1 + 10} ${nutX - 9},${y1 + 5}" fill="${dark ? '#1e293b' : '#e2e8f0'}" stroke="${accent}" stroke-width="1.8"/>
+      <circle cx="${nutX}" cy="${y1}" r="3.5" fill="${accent}"/>
+      <!-- Distance guide 10 cm -->
+      <line x1="${nutX}" y1="${y1 + 26}" x2="${shortEndX}" y2="${y1 + 26}" stroke="${accent}" stroke-width="1.8" stroke-dasharray="4 3"/>
+      <rect x="${(nutX + shortEndX) / 2 - 42}" y="${y1 + 17}" width="84" height="18" rx="9" fill="${dark ? '#0f223d' : '#dbeafe'}"/>
+      <text x="${(nutX + shortEndX) / 2}" y="${y1 + 30}" fill="${accent}" font-size="10.5" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">d₁ = 10 ซม.</text>
+      <!-- Force arrow F1 = 40 N -->
+      <line x1="${shortEndX}" y1="${y1 - 34}" x2="${shortEndX}" y2="${y1 - 10}" stroke="${forceCol1}" stroke-width="3.2" stroke-linecap="round"/>
+      <polygon points="${shortEndX},${y1 - 6} ${shortEndX - 6},${y1 - 16} ${shortEndX + 6},${y1 - 16}" fill="${forceCol1}"/>
+      <rect x="${shortEndX + 14}" y="${y1 - 24}" width="134" height="36" rx="10" fill="${dark ? '#3b0d11' : '#fef2f2'}" stroke="${forceCol1}" stroke-width="1.4"/>
+      <text x="${shortEndX + 81}" y="${y1 - 8}" fill="${forceCol1}" font-size="12.5" font-weight="800" text-anchor="middle" font-family="Prompt,sans-serif">แรง F₁ = 40 N</text>
+      <text x="${shortEndX + 81}" y="${y1 + 6}" fill="${textMuted}" font-size="9.5" text-anchor="middle" font-family="Prompt,sans-serif">M = 40 × 0.10 = 4.0 N·m</text>
+
+      <!-- Row 2: Long Wrench 20 cm, ? N -> 20 N -->
+      <rect x="24" y="152" width="592" height="106" rx="14" fill="${dark ? '#111827' : '#f8fafc'}" stroke="${revealed ? forceCol2 : border}" stroke-width="${revealed ? 1.8 : 1.2}"/>
+      <text x="40" y="173" fill="${textMain}" font-size="12" font-weight="700" font-family="Prompt,Tahoma,sans-serif">2) ประแจอันยาว · ยาว 20 ซม. (0.20 ม. · ยาวขึ้น 2 เท่า!)</text>
+      <!-- Wrench handle 20 cm -->
+      <rect x="${nutX + 12}" y="${y2 - 8}" width="${longEndX - nutX - 12}" height="16" rx="8" fill="url(#${uid}_steel)" stroke="#334155" stroke-width="1.4"/>
+      <circle cx="${nutX}" cy="${y2}" r="18" fill="url(#${uid}_steel)" stroke="#334155" stroke-width="1.6"/>
+      <polygon points="${nutX - 9},${y2 - 5} ${nutX},${y2 - 10} ${nutX + 9},${y2 - 5} ${nutX + 9},${y2 + 5} ${nutX},${y2 + 10} ${nutX - 9},${y2 + 5}" fill="${dark ? '#1e293b' : '#e2e8f0'}" stroke="${accent}" stroke-width="1.8"/>
+      <circle cx="${nutX}" cy="${y2}" r="3.5" fill="${accent}"/>
+      <!-- Distance guide 20 cm -->
+      <line x1="${nutX}" y1="${y2 + 28}" x2="${longEndX}" y2="${y2 + 28}" stroke="${accent}" stroke-width="1.8" stroke-dasharray="4 3"/>
+      <rect x="${(nutX + longEndX) / 2 - 48}" y="${y2 + 19}" width="96" height="18" rx="9" fill="${dark ? '#0f223d' : '#dbeafe'}"/>
+      <text x="${(nutX + longEndX) / 2}" y="${y2 + 32}" fill="${accent}" font-size="10.5" font-weight="700" text-anchor="middle" font-family="Prompt,sans-serif">d₂ = 20 ซม. (×2)</text>
+      <!-- Force arrow F2 = ? / 20 N -->
+      <line x1="${longEndX}" y1="${y2 - 34}" x2="${longEndX}" y2="${y2 - 10}" stroke="${forceCol2}" stroke-width="3.2" stroke-linecap="round"/>
+      <polygon points="${longEndX},${y2 - 6} ${longEndX - 6},${y2 - 16} ${longEndX + 6},${y2 - 16}" fill="${forceCol2}"/>
+      <rect x="${longEndX + 14}" y="${y2 - 26}" width="170" height="44" rx="10" fill="${revealed ? (dark ? '#14532d' : '#dcfce7') : (dark ? '#451a03' : '#fffbeb')}" stroke="${forceCol2}" stroke-width="1.6"/>
+      <text x="${longEndX + 99}" y="${y2 - 8}" fill="${forceCol2}" font-size="13" font-weight="800" text-anchor="middle" font-family="Prompt,sans-serif">${revealed ? 'แรง F₂ = 20 N ✓' : 'ต้องออกแรง F₂ = ? N'}</text>
+      <text x="${longEndX + 99}" y="${y2 + 9}" fill="${textMuted}" font-size="9.5" text-anchor="middle" font-family="Prompt,sans-serif">${revealed ? 'ลดแรงครึ่งหนึ่ง (20×0.20 = 4.0)' : 'แขนโมเมนต์ยาวขึ้น 2 เท่า'}</text>
+    </svg>
+  </div>`;
+}
