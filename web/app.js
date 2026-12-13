@@ -16,7 +16,6 @@ let view = 'rooms'; // rooms | room | identify | pre | group | post | teacher | 
 let selectedRoom = 'ม.4/1';
 let targetMenu = 'pre'; // pre | group | post
 let roomsData = null;
-let serverOffset = 0;
 let online = false;
 let deviceId = '';
 let teacherToken = '';
@@ -140,8 +139,6 @@ function syncGroupPreviewCache(myGroup) {
     }
   }
 }
-
-function serverNow() { return Date.now() + serverOffset; }
 
 function notify(text, isError = false) {
   clearTimeout(toastTimer);
@@ -276,7 +273,6 @@ function imgLoadingHtml(text = 'กำลังโหลดภาพใบงา
 function rpc(action, data = {}, endpoint = 'api', opts = {}) {
   return new Promise((resolve, reject) => {
     if (!HAS_BACKEND) { reject(makeErr('NO_BACKEND')); return; }
-    const sent = Date.now();
     const heavyActions = ['v2_createSession', 'v2_importRosterCommit', 'v2_exportRound', 'v2_recoverFailedSession', 'v2_getGroupImage'];
     const timeoutMs = (endpoint === 'apiUpload' || heavyActions.includes(action)) ? 60000 : 25000;
     const progressToken = opts?.silent ? null : beginGlobalProgress(opts?.label || mlRpcBusyLabel(action));
@@ -294,8 +290,6 @@ function rpc(action, data = {}, endpoint = 'api', opts = {}) {
           if (settled) return;
           done();
           if (!res?.ok) { finishErr(makeErr(res?.code || 'SERVICE_UNAVAILABLE')); return; }
-          const srv = res.data?.serverNow ?? res.data?.session?.serverNow;
-          if (typeof srv === 'number') serverOffset = srv - (sent + Date.now()) / 2;
           finishOk(res.data);
         })
         .withFailureHandler(() => {
@@ -329,8 +323,6 @@ function rpc(action, data = {}, endpoint = 'api', opts = {}) {
         let res;
         try { res = JSON.parse(txt); } catch { throw makeErr('GAS_POST_UNAVAILABLE'); }
         if (!res?.ok) throw makeErr(res?.code || 'SERVICE_UNAVAILABLE');
-        const srv = res.data?.serverNow ?? res.data?.session?.serverNow;
-        if (typeof srv === 'number') serverOffset = srv - (sent + Date.now()) / 2;
         finishOk(res.data);
       })
       .catch(err => {
@@ -448,7 +440,7 @@ function savePostDraft() {
 
 function effectiveStudentPhase(sess) {
   if (!sess) return null;
-  // Timer is strictly a pacing cue; ONLY the teacher advancing/closing changes phase!
+  // Only the teacher changes phase. Planned durations are informational.
   return sess.phase;
 }
 
@@ -557,6 +549,8 @@ function renderRoomMenuView() {
   const groupOpen = Boolean(active && groupPhases.includes(phase));
   const groupViewable = Boolean(active && ['B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase) && hasSnap && studentSnap.group?.myGroup);
   const postOpen = Boolean(active && phase === 'POST_OPEN');
+  const postPrep = Boolean(active && phase === 'B_PRACTICE');
+  const postAccessible = postOpen || postPrep || postDone;
 
   const prePill = preDone
     ? '<span class="pill done">ส่งแล้ว</span>'
@@ -569,8 +563,8 @@ function renderRoomMenuView() {
           : '<span class="pill locked">ยังไม่เปิด</span>';
 
   const groupSub = !active ? 'ยังไม่เปิด' :
-    phase === 'GROUP_REGISTER' ? 'เปิดลงทะเบียนกลุ่ม' :
-    phase === 'GROUP_UPLOAD' ? 'ลงทะเบียน & แนบใบงาน A' :
+    phase === 'GROUP_REGISTER' ? 'ลงทะเบียนและทำใบงาน A' :
+    phase === 'GROUP_UPLOAD' ? 'แนบภาพใบงาน A' :
     phase === 'PEER_REVIEW' ? 'เปิดประเมินเพื่อน & โหวตดาว' :
     phase === 'GROUP_DISCUSS' ? 'ดูข้อเสนอแนะ' :
     groupViewable ? 'ดูย้อนหลัง' : 'ยังไม่เปิด';
@@ -585,9 +579,11 @@ function renderRoomMenuView() {
     ? '<span class="pill done">ส่งแล้ว</span>'
     : postOpen
       ? '<span class="pill open">เปิดอยู่</span>'
-      : active && ['POST_CLOSED', 'ARCHIVED'].includes(phase)
-        ? '<span class="pill closed">ปิดรับแล้ว</span>'
-        : '<span class="pill locked">ยังไม่เปิด</span>';
+      : postPrep
+        ? '<span class="pill open">ยืนยันตัวตนรอเริ่ม</span>'
+        : active && ['POST_CLOSED', 'ARCHIVED'].includes(phase)
+          ? '<span class="pill closed">ปิดรับแล้ว</span>'
+          : '<span class="pill locked">ยังไม่เปิด</span>';
 
   return `
     <div class="menu-header">
@@ -607,7 +603,7 @@ function renderRoomMenuView() {
     </div>
 
     ${phase === 'PREP' ? `<div class="inline-notice" style="margin-bottom:18px;font-size:13px"><strong>เตรียมเริ่มกิจกรรมที่ 1:</strong> กดเมนู <strong>1. Precheck + Predict</strong> เพื่อพิมพ์รหัส 5 หลักเช็กชื่อรอไว้ก่อนได้เลย เมื่อครูเปิดกิจกรรมแบบทดสอบจะแสดงอัตโนมัติ</div>` : ''}
-    ${phase === 'B_PRACTICE' ? `<div class="inline-notice" style="margin-bottom:18px;font-size:13px"><strong>ช่วงฝึกประยุกต์ใช้ (ใบงาน B กระดาษ):</strong> พักการใช้งานมือถือ ลองทำใบงาน B บนกระดาษโดยปรึกษาเพื่อนได้ (ที่เหลือเอาไปทำต่อส่งหลังคาบ) เมื่อครูให้สัญญาณจึงเปิดเมนู <strong>Postcheck + Exit Ticket</strong></div>` : ''}
+    ${postPrep ? `<div class="inline-notice" style="margin-bottom:18px"><strong>ใบงาน B บนกระดาษ · ${mlLessonTime('B_PRACTICE')}</strong> เริ่มข้อ 1 ด้วยเลขที่ของตนเอง เสร็จแล้วเริ่มข้อ 2 ได้ ปรึกษาเพื่อนได้ ทำให้ครบ 3 ข้อแล้วส่งคาบหน้า เมื่อครูให้สัญญาณให้ยืนยันรหัสที่เมนู 3</div>` : ''}
 
     ${hasSnap ? `<div class="inline-notice" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <span>ผู้ใช้งานปัจจุบัน: <strong>${esc(studentSnap.student.displayFirst)} ${esc(studentSnap.student.displayLast)}</strong> (เลขที่ ${studentSnap.student.displayNo} · รหัส ${esc(studentSnap.student.studentId)})</span>
@@ -621,7 +617,7 @@ function renderRoomMenuView() {
           ${prePill}
         </div>
         <h2>1. Precheck + Predict</h2>
-        <p>ตรวจสอบความรู้เดิม 3 ข้อ และคาดการณ์ก่อนทดลอง 1 ข้อ ส่งครั้งเดียวโดยไม่เฉลยระหว่างทำ</p>
+        <p>ก่อนเรียน 3 ข้อและทายข้อ 4 พร้อมเหตุผล ใช้เวลารวม ${mlLessonTime('PRE_OPEN')} แล้วส่งครั้งเดียว</p>
         <span class="menu-cta">${preDone ? 'ดูใบยืนยันการส่ง' : preOpen ? 'เข้าทำ Precheck + Predict' : prePrep ? (hasSnap ? 'เข้าหน้ารอครูเปิดกิจกรรม' : 'ยืนยันรหัส 5 หลัก รอครูเปิด') : 'รอครูเปิดกิจกรรม'} ${preAccessible ? icon('arrow') : icon('lock')}</span>
       </button>
 
@@ -631,18 +627,18 @@ function renderRoomMenuView() {
           ${groupPill}
         </div>
         <h2>2. งานกลุ่ม</h2>
-        <p>ตัวแทนลงทะเบียนสมาชิก แนบภาพใบงาน A 2 หน้า ประเมินกลุ่มเพื่อนด้วยดาวและเหตุผล และอ่านข้อเสนอแนะ</p>
+        <p>ลงทะเบียนและทำใบงาน A ${mlLessonTime('GROUP_REGISTER')} ส่งภาพ 2 หน้า ${mlLessonTime('GROUP_UPLOAD')} ประเมินเพื่อนและโหวตดาว ${mlLessonTime('PEER_REVIEW')}</p>
         <span class="menu-cta">${groupOpen ? groupSub : groupViewable ? 'ดูข้อเสนอแนะของกลุ่ม' : 'รอครูเปิดงานกลุ่ม'} ${groupOpen || groupViewable ? icon('arrow') : icon('lock')}</span>
       </button>
 
-      <button class="menu-card ${postOpen || postDone ? 'open' : 'locked'}" data-open-menu="post" aria-disabled="${!(postOpen || postDone)}">
+      <button class="menu-card ${postAccessible ? 'open' : 'locked'}" data-open-menu="post" aria-disabled="${!postAccessible}">
         <div class="menu-card-head">
           <span class="menu-icon">${icon('check')}</span>
           ${postPill}
         </div>
         <h2>3. Postcheck + Exit Ticket</h2>
-        <p>ตรวจสอบความเข้าใจด้วยตนเองหลังฝึกใบงาน B (4 ข้อสั้น + ประเมินตนเองและสะท้อนการเรียนรู้)</p>
-        <span class="menu-cta">${postDone ? 'ดูใบยืนยันการส่ง' : postOpen ? 'เข้าทำ Postcheck + Exit Ticket' : 'รอครูเปิดกิจกรรมที่ 3'} ${postOpen || postDone ? icon('arrow') : icon('lock')}</span>
+        <p>หลังเรียน 4 ข้อและสะท้อนการเรียนรู้ 2 ข้อ ทำด้วยตนเอง ใช้เวลารวม ${mlLessonTime('POST_OPEN')}</p>
+        <span class="menu-cta">${postDone ? 'ดูใบยืนยันการส่ง' : postOpen ? 'เข้าทำ Postcheck + Exit Ticket' : postPrep ? 'ยืนยันรหัส 5 หลัก รอครูเปิด' : 'รอครูเปิดกิจกรรมที่ 3'} ${postAccessible ? icon('arrow') : icon('lock')}</span>
       </button>
     </div>
 
@@ -717,6 +713,24 @@ function renderIdentifyView() {
   `;
 }
 
+function renderQuizWaiting(st, isPost) {
+  const name = isPost ? 'Postcheck + Exit Ticket' : 'Precheck + Predict';
+  const time = mlLessonTime(isPost ? 'POST_OPEN' : 'PRE_OPEN');
+  return `
+    <section class="stage">
+      <div class="ready-orbit">${icon('check')}</div>
+      <h1>${isPost ? 'ยืนยันข้อมูลเรียบร้อยแล้ว' : 'เช็กชื่อเรียบร้อยแล้ว'} · รอครูเปิดกิจกรรม</h1>
+      <p><strong>${name} รวม ${time}</strong><br>เปิดหน้านี้ค้างไว้ คำถามจะแสดงเมื่อครูเปิดรับคำตอบ</p>
+      <div class="student-tag">${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · รหัส ${esc(st.studentId)}</div>
+      <div class="btn-row" style="justify-content:center">
+        <button class="button primary" data-action="refresh">${icon('refresh')} อัปเดตสถานะตอนนี้</button>
+        <button class="button" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
+      </div>
+    </section>
+    ${footerHtml()}
+  `;
+}
+
 function renderPreView() {
   if (!studentClaim || !studentSnap) return renderRoomMenuView();
   const s = studentSnap.session;
@@ -743,21 +757,7 @@ function renderPreView() {
     `;
   }
 
-  if (phase === 'PREP') {
-    return `
-      <section class="stage">
-        <div class="ready-orbit">${icon('check')}</div>
-        <h1>เช็กชื่อเรียบร้อยแล้ว · รอครูเปิดกิจกรรม</h1>
-        <p>เปิดหน้าจอนี้ค้างไว้ได้เลย เมื่อครูเปิดกิจกรรม <strong>Precheck + Predict</strong> แบบทดสอบ 4 ข้อจะแสดงขึ้นอัตโนมัติทันที</p>
-        <div class="student-tag">${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · รหัส ${esc(st.studentId)}</div>
-        <div class="btn-row" style="justify-content:center">
-          <button class="button primary" data-action="refresh">${icon('refresh')} อัปเดตสถานะตอนนี้</button>
-          <button class="button" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
-        </div>
-      </section>
-      ${footerHtml()}
-    `;
-  }
+  if (phase === 'PREP') return renderQuizWaiting(st, false);
 
   if (phase !== 'PRE_OPEN' && !preDraft.pending) {
     return `
@@ -785,11 +785,11 @@ function renderPreView() {
       </div>
       <div class="quiz-sticky">
         <div>
-          <h2>Precheck + Predict (4 ข้อชุดเดียว)</h2>
+          <h2>Precheck + Predict</h2>
           <p>${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · <span id="preProgress">Precheck ${answeredCount}/3 ข้อ</span></p>
         </div>
         <div style="text-align:right">
-          <span class="pill open">เปิดรับคำตอบ · 4 ข้อ</span>
+          <span class="pill open">4 ข้อ รวม ${mlLessonTime('PRE_OPEN')}</span>
         </div>
       </div>
 
@@ -1212,7 +1212,7 @@ function renderGroupView() {
       <button class="button" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <button class="button" data-action="refresh" style="min-height:38px;padding:6px 12px">${icon('refresh')} รีเฟรช</button>
-        <span class="pill open">${esc(ML_PHASE_META[phase]?.short || phase)}</span>
+        <span class="pill open">${esc(ML_PHASE_META[phase]?.short || phase)}${['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW'].includes(phase) ? ' · ' + mlLessonTime(phase) : ''}</span>
       </div>
     </div>
     ${bodyHtml}
@@ -1231,7 +1231,7 @@ function renderPostView() {
       <section class="stage">
         <div class="ready-orbit">${icon('check')}</div>
         <h1>ส่ง Postcheck + Exit Ticket เรียบร้อยแล้ว</h1>
-        <p>ขอบคุณที่ตั้งใจทำด้วยตนเอง · กรุณาเก็บมือถือและร่วมถาม–ตอบสรุปบทเรียนกับครู<br>ไม่ต้องดูคะแนนในคาบเรียน</p>
+        <p>เก็บมือถือและร่วมสรุปบทเรียนกับครู<br>ทำใบงาน B ให้ครบทั้ง 3 ข้อแล้วส่งคาบหน้า</p>
         <div class="student-tag">${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · รหัส ${esc(st.studentId)}</div>
         <div class="receipt">
           <strong>หลักฐานยืนยันจากเซิร์ฟเวอร์</strong><br>
@@ -1246,26 +1246,28 @@ function renderPostView() {
     `;
   }
 
-  // One-tap identity re-confirmation before opening Postcheck (blueprint §2.1 & Phase 4)
-  if (postIdentityConfirmedFor !== `${s.sessionId}:${st.studentId}` && phase === 'POST_OPEN') {
+  // Identity can be confirmed before the teacher opens Postcheck.
+  if (postIdentityConfirmedFor !== `${s.sessionId}:${st.studentId}` && ['B_PRACTICE', 'POST_OPEN'].includes(phase)) {
     return `
       <div class="card-box">
         <button class="button" data-action="goRoom" style="margin-bottom:14px">${icon('back')} กลับหน้าเมนู</button>
         <h1>ยืนยันข้อมูลก่อนทำ Postcheck + Exit Ticket</h1>
-        <p>ตรวจสอบว่าเป็นข้อมูลของตนเอง (ทำด้วยตนเองเงียบ ๆ · 4 ข้อสั้น + สะท้อนผล 2 ข้อ)</p>
+        <p>ตรวจสอบรหัส 5 หลักและชื่อของตนเอง ทำข้อสอบ 4 ข้อและสะท้อนผล 2 ข้อ รวม ${mlLessonTime('POST_OPEN')}</p>
         <div class="id-summary-box">
           <div class="id-summary-row"><span>รหัสนักเรียน</span><strong>${esc(st.studentId)}</strong></div>
           <div class="id-summary-row"><span>ชื่อ–นามสกุล</span><strong>${esc(st.displayFirst)} ${esc(st.displayLast)}</strong></div>
           <div class="id-summary-row"><span>เลขที่ / ห้อง</span><strong>เลขที่ ${st.displayNo} · ${esc(st.room)}</strong></div>
         </div>
         <div class="btn-row">
-          <button class="button primary" data-action="confirmPostIdentity">${icon('check')} ใช่ ข้อมูลของฉัน · เริ่มทำ Postcheck</button>
+          <button class="button primary" data-action="confirmPostIdentity">${icon('check')} ใช่ ข้อมูลของฉัน · ${phase === 'B_PRACTICE' ? 'รอครูเปิดกิจกรรม' : 'เริ่มทำ Postcheck'}</button>
           <button class="button" data-action="switchStudent">เปลี่ยนรหัสนักเรียน</button>
         </div>
       </div>
       ${footerHtml()}
     `;
   }
+
+  if (phase === 'B_PRACTICE') return renderQuizWaiting(st, true);
 
   if (phase !== 'POST_OPEN' && !postDraft.pending) {
     return `
@@ -1293,11 +1295,11 @@ function renderPostView() {
       </div>
       <div class="quiz-sticky">
         <div>
-          <h2>Postcheck + Exit Ticket (ทำด้วยตนเอง)</h2>
+          <h2>Postcheck + Exit Ticket</h2>
           <p>${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · <span id="postProgress">ตอบแล้ว ${ansCount}/4 ข้อ</span></p>
         </div>
         <div style="text-align:right">
-          <span class="pill open">เปิดรับคำตอบ · 6 ข้อ</span>
+          <span class="pill open">6 ข้อ รวม ${mlLessonTime('POST_OPEN')}</span>
         </div>
       </div>
 
@@ -1390,7 +1392,7 @@ function renderTeacherView() {
     <div class="page-heading">
       <div>
         <h1>ศูนย์ควบคุมครู · Moment Lab Classroom</h1>
-        <p>แบ่ง 3 กิจกรรมชัดเจน (Precheck + ข้อ 4 · งานกลุ่ม & โหวตดาว · Postcheck & เทียบก่อน–หลัง) · ครูคุมเวลาและกดรีเฟรชเอง</p>
+        <p>ครูจับเวลาด้วยนาฬิกาแยก เปิด–ปิดรับเอง และกดรีเฟรชเพื่อดูยอดล่าสุด</p>
       </div>
       <div class="actions">
         ${dashboard ? `<button class="button primary" data-action="refresh">${icon('refresh')} รีเฟรชข้อมูลล่าสุด</button>` : ''}
@@ -1460,6 +1462,12 @@ function renderTeacherView() {
   return `${headerControls}${archivedNotice}${tabBody}${footerHtml()}`;
 }
 
+function renderTeachingCue(phase) {
+  const cue = ML_TEACHER_CUES[phase];
+  return cue && ML_PHASE_META[phase].tab === teacherTab
+    ? `<p class="teaching-cue">${esc(cue)}</p>` : '';
+}
+
 function renderTeacherOverviewTab(isArch = false) {
   const d = dashboard;
   const s = d.session;
@@ -1484,8 +1492,9 @@ function renderTeacherOverviewTab(isArch = false) {
         </div>
       </div>
       ${!isArch ? `
+        ${renderTeachingCue(s.phase)}
         <div class="activity-stage-btns">
-          <button type="button" class="button ${s.phase === 'PRE_OPEN' ? 'primary' : ''}" data-jump-phase="PRE_OPEN">${icon('play')} ${s.phase === 'PRE_OPEN' ? '✓ กำลังเปิดรับ Precheck + ข้อ 4' : '1. เปิดรับ Precheck + ข้อ 4'}</button>
+          <button type="button" class="button ${s.phase === 'PRE_OPEN' ? 'primary' : ''}" data-jump-phase="PRE_OPEN">${icon('play')} ${s.phase === 'PRE_OPEN' ? '✓ กำลังรับ' : '1. เปิดรับ'} Precheck + Predict · ${mlLessonTime('PRE_OPEN')}</button>
           <button type="button" class="button ${s.phase === 'PRE_CLOSED' || s.phase === 'DEMO' ? 'primary' : ''}" data-jump-phase="PRE_CLOSED">${icon('check')} ${s.phase === 'PRE_CLOSED' || s.phase === 'DEMO' ? '✓ ปิดรับแล้ว (ดูแนวคิด & ผลทาย)' : '2. ปิดรับ & ดูแนวคิด/ผลทาย'}</button>
           <button type="button" class="button" data-quick-projector="PRE_DIST">${icon('screen')} ฉายกราฟ Precheck (ไม่โชว์ชื่อ)</button>
           <button type="button" class="button" data-action="projectPredict">${icon('screen')} ฉายข้อ 4 + แบบจำลองคาน</button>
@@ -1643,10 +1652,12 @@ function renderTeacherGroupsTab(isArch = false) {
         </div>
       </div>
       ${!isArch ? `
+        ${renderTeachingCue(s.phase)}
         <div class="activity-stage-btns">
-          <button type="button" class="button ${s.phase === 'GROUP_UPLOAD' || s.phase === 'GROUP_REGISTER' ? 'primary' : ''}" data-jump-phase="GROUP_UPLOAD">${icon('upload')} ${s.phase === 'GROUP_UPLOAD' ? '✓ กำลังเปิดลงทะเบียน & อัปโหลดใบงาน A' : '1. เปิดลงทะเบียน & อัปโหลดใบงาน A'}</button>
-          <button type="button" class="button ${s.phase === 'PEER_REVIEW' ? 'primary' : ''}" data-jump-phase="PEER_REVIEW">${icon('star')} ${s.phase === 'PEER_REVIEW' ? '✓ กำลังเปิดประเมินเพื่อน & โหวตดาว' : '2. เปิดประเมินเพื่อน & โหวตดาว'}</button>
-          <button type="button" class="button ${s.phase === 'GROUP_DISCUSS' ? 'primary' : ''}" data-jump-phase="GROUP_DISCUSS">${icon('screen')} ${s.phase === 'GROUP_DISCUSS' ? '✓ ปิดโหวต · พรีเซนต์ & อ่านคอมเมนต์' : '3. ปิดโหวต · พรีเซนต์ & อ่านคอมเมนต์'}</button>
+          <button type="button" class="button ${s.phase === 'GROUP_REGISTER' ? 'primary' : ''}" data-jump-phase="GROUP_REGISTER">${icon('users')} ${s.phase === 'GROUP_REGISTER' ? '✓' : '1.'} ลงทะเบียนและทำใบงาน A · ${mlLessonTime('GROUP_REGISTER')}</button>
+          <button type="button" class="button ${s.phase === 'GROUP_UPLOAD' ? 'primary' : ''}" data-jump-phase="GROUP_UPLOAD">${icon('upload')} ${s.phase === 'GROUP_UPLOAD' ? '✓ กำลังรับ' : '2. เปิดรับ'} ภาพ 2 หน้า · ${mlLessonTime('GROUP_UPLOAD')}</button>
+          <button type="button" class="button ${s.phase === 'PEER_REVIEW' ? 'primary' : ''}" data-jump-phase="PEER_REVIEW">${icon('star')} ${s.phase === 'PEER_REVIEW' ? '✓' : '3.'} ประเมินเพื่อนและโหวตดาว · ${mlLessonTime('PEER_REVIEW')}</button>
+          <button type="button" class="button ${s.phase === 'GROUP_DISCUSS' ? 'primary' : ''}" data-jump-phase="GROUP_DISCUSS">${icon('screen')} ${s.phase === 'GROUP_DISCUSS' ? '✓ ปิดโหวตแล้ว' : '4. ปิดโหวต'} · นำเสนอและแก้ใบงาน</button>
           ${activePresenter ? `<button type="button" class="button lime" data-present-group="${esc(activePresenter)}">${icon('screen')} 👑 แสดง 2 ใบงานเต็มจอ (${esc(activePresenter)})</button>` : ''}
         </div>
       ` : ''}
@@ -1809,10 +1820,11 @@ function renderTeacherOutcomesTab(isArch = false) {
           </div>
         </div>
         ${!isArch ? `
+          ${renderTeachingCue(s.phase)}
           <div class="activity-stage-btns">
-            <button type="button" class="button ${s.phase === 'POST_OPEN' ? 'primary' : ''}" data-jump-phase="POST_OPEN">${icon('play')} ${s.phase === 'POST_OPEN' ? '✓ กำลังเปิดรับ Postcheck + สะท้อนผล' : '1. เปิดรับ Postcheck + สะท้อนผล (6 ข้อ)'}</button>
-            <button type="button" class="button ${s.phase === 'POST_CLOSED' ? 'primary' : ''}" data-jump-phase="POST_CLOSED">${icon('check')} ${s.phase === 'POST_CLOSED' ? '✓ ปิดรับแล้ว (ดูผลเทียบก่อน–หลัง)' : '2. ปิดรับ & ดูผลเทียบก่อน–หลัง'}</button>
-            <button type="button" class="button ghost" data-action="openWrenchProjector">${icon('screen')} ฉายภาพประแจ (ใบงาน B)</button>
+            <button type="button" class="button ${s.phase === 'B_PRACTICE' ? 'primary' : ''}" data-action="openWrenchProjector">${icon('screen')} ${s.phase === 'B_PRACTICE' ? '✓' : '1.'} ฉายประแจ แล้วทำใบงาน B ${mlLessonTime('B_PRACTICE')}</button>
+            <button type="button" class="button ${s.phase === 'POST_OPEN' ? 'primary' : ''}" data-jump-phase="POST_OPEN">${icon('play')} ${s.phase === 'POST_OPEN' ? '✓ กำลังรับ' : '2. เปิดรับ'} Postcheck + Exit Ticket · ${mlLessonTime('POST_OPEN')}</button>
+            <button type="button" class="button ${s.phase === 'POST_CLOSED' ? 'primary' : ''}" data-jump-phase="POST_CLOSED">${icon('check')} ${s.phase === 'POST_CLOSED' ? '✓ ปิดรับแล้ว' : '3. ปิดรับ'} · ดูผลเทียบก่อน–หลัง</button>
           </div>
         ` : ''}
       </section>
@@ -2161,7 +2173,7 @@ function renderProjectorView() {
       <div class="proj-board-header">
         <div>
           <h2 class="proj-accent-title" style="margin:0">🏆 กระดานงานกลุ่มทั้ง ${p.groupSummary.length} ทีม & ดาวออร่าสด</h2>
-          <p class="muted" style="margin:4px 0 0;font-size:0.88rem">ส่งภาพครบ ${p.counts.groupsUploadedCount}/${p.counts.groupCount} กลุ่ม · โหวตดาวแล้ว ${p.counts.reviewsSubmittedCount}/${p.counts.groupCount} คู่ · ปลอดข้อมูลส่วนบุคคล</p>
+          <p class="muted" style="margin:4px 0 0;font-size:0.88rem">ส่งภาพครบ ${p.counts.groupsUploadedCount}/${p.counts.groupCount} กลุ่ม · โหวตดาวแล้ว ${p.counts.reviewsSubmittedCount}/${p.counts.groupCount} คู่${['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW'].includes(s.phase) ? ' · ' + esc(ML_PHASE_META[s.phase].short) + ' ' + mlLessonTime(s.phase) : ''} · ปลอดข้อมูลส่วนบุคคล</p>
         </div>
         <div class="proj-board-controls">
           <button class="button primary" data-action="refreshBoard">${icon('refresh')} รีเฟรช ${p.groupSummary.length} ทีม</button>
@@ -2293,10 +2305,11 @@ function renderProjectorView() {
 
     stageHtml = `
       <h1>${esc(s.label)}</h1>
-      <p class="subline">${esc(ML_PHASE_META[s.phase]?.label || s.phase)}</p>
+      <p class="subline">${esc(ML_PHASE_META[s.phase]?.label || s.phase)}${ML_LESSON_MINUTES[s.phase] && s.phase !== 'B_PRACTICE' ? ' · ' + mlLessonTime(s.phase) : ''}</p>
       ${s.phase === 'B_PRACTICE' ? `
         <div style="max-width:780px;width:100%;margin:12px auto 6px">
           ${renderWrenchDiagram({ dark: darkProj, revealed: s.projectorWrenchReveal })}
+          <p>ใบงาน B · ${mlLessonTime('B_PRACTICE')} เริ่มข้อ 1 ด้วยเลขที่ของตนเอง ทำครบทั้ง 3 ข้อแล้วส่งคาบหน้า</p>
           <div class="btn-row" style="justify-content:center;margin-top:10px">
             <button class="button ${s.projectorWrenchReveal ? 'ghost' : 'primary'}" data-action="toggleWrenchReveal">${s.projectorWrenchReveal ? 'ซ่อนเฉลยแรงประแจยาว' : 'เฉลยแรงประแจยาว (20 N)'}</button>
           </div>
@@ -2793,7 +2806,7 @@ async function openStudentMenu(menu) {
     notify('เมนูงานกลุ่มยังไม่เปิดใช้งาน กรุณารอสัญญาณจากครู', true);
     return;
   }
-  if (menu === 'post' && phase !== 'POST_OPEN' && !hasPostReceipt) {
+  if (menu === 'post' && phase !== 'POST_OPEN' && phase !== 'B_PRACTICE' && !hasPostReceipt) {
     notify('เมนู Postcheck + Exit Ticket ยังไม่เปิด กรุณารอสัญญาณจากครูช่วงที่ 7', true);
     return;
   }
@@ -2871,7 +2884,7 @@ async function openCreateSessionModal() {
           <label class="field-label" for="csPurpose" style="margin-top:0">ประเภทการใช้งาน</label>
           <select class="field" id="csPurpose">
             <option value="TEST">TEST · ทดสอบระบบ</option>
-            <option value="PILOT">PILOT · นำร่องจับเวลา</option>
+            <option value="PILOT">PILOT · ทดลองนำร่อง</option>
             <option value="REAL">REAL · การสอนจริง</option>
           </select>
         </div>
@@ -2893,7 +2906,7 @@ async function openCreateSessionModal() {
           </select>
         </div>
       </div>
-      <p class="muted" style="font-size:12px;margin-top:8px">ครูเป็นผู้เปิด–ปิดแต่ละกิจกรรมและคุมเวลาในห้องเรียนเองอย่างอิสระ (ไม่มีตัวจับเวลาอัตโนมัติมากวนหน้าจอ)</p>
+      <p class="muted" style="font-size:12px;margin-top:8px">Precheck + Predict รวม ${mlLessonTime('PRE_OPEN')} · Postcheck + Exit Ticket รวม ${mlLessonTime('POST_OPEN')}<br>ครูใช้นาฬิกาแยกและกดเปิด–ปิดรับเองทุกกิจกรรม</p>
       <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px">
         <input type="checkbox" id="csRequirePin"> เปิดใช้รหัสเข้าคาบ (Room PIN 4 หลัก)
       </label>
@@ -2937,8 +2950,8 @@ async function openCreateSessionModal() {
         purpose: $('#csPurpose').value,
         label: $('#csLabel').value.trim(),
         groupCount: Number($('#csGroups').value),
-        preDurationMs: 180000,
-        postDurationMs: 300000,
+        preDurationMs: ML_LESSON_MINUTES.PRE_OPEN * 60000,
+        postDurationMs: ML_LESSON_MINUTES.POST_OPEN * 60000,
         predictLeftPosCm: aVal === '' ? null : Number(aVal),
         requirePin: $('#csRequirePin').checked,
         splitPredictGate: $('#csSplitQ4').checked
@@ -3290,8 +3303,8 @@ async function refresh(force = false, opts = {}) {
         }
         // Avoid disruptive re-renders while student is typing inside quiz/group forms!
         const stamp = JSON.stringify([
-          view, selectedRoom, roomsData?.activeSession?.sessionId, roomsData?.activeSession?.phase, roomsData?.activeSession?.phaseDeadline, roomsData?.activeSession?.timerPausedRemainingMs,
-          studentSnap?.session?.phase, studentSnap?.session?.phaseDeadline, studentSnap?.session?.timerPausedRemainingMs, studentSnap?.preReceipt?.receipt, studentSnap?.postReceipt?.receipt,
+          view, selectedRoom, roomsData?.activeSession?.sessionId, roomsData?.activeSession?.phase,
+          studentSnap?.session?.phase, studentSnap?.preReceipt?.receipt, studentSnap?.postReceipt?.receipt,
           studentSnap?.preQuiz?.predictUnlocked, studentSnap?.group?.myGroup?.uploadStatus,
           studentSnap?.group?.myGroup?.pagesUploaded, studentSnap?.group?.myGroup?.pageMeta?.map(m => m?.fileId || ''),
           studentSnap?.group?.myGroup?.canEditUpload, studentSnap?.group?.myGroup?.teacherDeletedPage, studentSnap?.group?.assignedPeer?.uploadStatus,
@@ -3339,8 +3352,9 @@ function schedulePoll() {
     pollTimer = setTimeout(async () => { await refresh(false); schedulePoll(); }, 8000 + Math.random() * 800);
     return;
   }
-  const waitingInPrep = view === 'pre' && studentSnap?.session?.phase === 'PREP';
-  const baseMs = waitingInPrep ? 4500 : ((view === 'pre' || view === 'post') ? 12000 : (view === 'projector' ? 7500 : 7000));
+  const waitingForQuiz = (view === 'pre' && studentSnap?.session?.phase === 'PREP')
+    || (view === 'post' && studentSnap?.session?.phase === 'B_PRACTICE');
+  const baseMs = waitingForQuiz ? 4500 : ((view === 'pre' || view === 'post') ? 12000 : (view === 'projector' ? 7500 : 7000));
   pollTimer = setTimeout(async () => { await refresh(false); schedulePoll(); }, baseMs + Math.random() * 1200);
 }
 
@@ -3762,7 +3776,7 @@ document.addEventListener('click', async e => {
     return;
   }
 
-  // Fast 1-click direct jump on the 12-Step Guideline Strip (zero popup except permanent ARCHIVED!)
+  // Manual activity controls. Only archiving requires confirmation.
   const jumpPh = e.target.closest('[data-jump-phase]');
   if (jumpPh && !jumpPh.disabled && selectedSessionId) {
     const target = jumpPh.dataset.jumpPhase;

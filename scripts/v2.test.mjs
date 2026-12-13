@@ -222,7 +222,7 @@ test('SES-02: idempotent create retry, partial creation failure rollback/recover
   assert.equal(oldSubmit.code, 'SESSION_CHANGED');
 });
 
-test('SES-03: strict phase gating, cannot jump to POST_OPEN early, server deadline enforced, idempotent receipt after close', () => {
+test('SES-03: teacher-controlled submission window, stored custom duration and idempotent receipt after close', () => {
   const h = createV2Harness();
   setupClass(h, 'ม.4/1', 5, 101);
   const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'SES-03', preDurationMs: 360000 });
@@ -238,15 +238,16 @@ test('SES-03: strict phase gating, cannot jump to POST_OPEN early, server deadli
     predictPositionCm: 70, predictReason: 'reason'
   }).code, 'NOT_OPEN');
 
-  // Open PRE_OPEN (6 min)
+  // An existing custom plan is preserved, without starting a countdown.
   const opened = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
   assert.equal(opened.phase, 'PRE_OPEN');
-  assert.equal(opened.phaseDeadline - opened.serverNow, 360000);
+  assert.equal(opened.preDurationMs, 360000);
+  assert.equal(opened.phaseDeadline, null);
 
   // Cannot create new session while PRE_OPEN is live
   assert.equal(h.tApi('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'Blocked' }).code, 'ACTIVE_SESSION_LIVE');
 
-  // Student 1 submits within deadline
+  // Student 1 submits during the planned activity.
   const sub1 = h.ok('v2_submitPre', {
     sessionId: s.sessionId, studentId: '00101', claimToken: c1.claimToken,
     submissionKey: 'sub-key-live-0001', answers: { 'PRE-1': 'O1', 'PRE-2': 'O2', 'PRE-3': 'O3' },
@@ -255,7 +256,7 @@ test('SES-03: strict phase gating, cannot jump to POST_OPEN early, server deadli
   assert.equal(sub1.accepted, true);
   assert.ok(sub1.receipt.startsWith('PRE-'));
 
-  // Advance past pacing timer (360s): timer freezes at 00:00 WITHOUT auto-closing!
+  // Advance past the planned duration (360s).
   // Teacher manually controls when to close the activity, so Student 2 can still submit until teacher clicks close.
   h.advance(360001);
   const sub2 = h.ok('v2_submitPre', {
@@ -977,7 +978,7 @@ test('Room ม.4/2 (test-on-product): 30 mock students, room normalization 4/2, 
   const snap = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: '94201', claimToken: c1.claimToken });
   assert.equal(snap.preQuiz.items.length, 3);
   const proj = h.tOk('v2_projection', { sessionId: s.sessionId });
-  assert.equal(proj.session.preDurationMs, 180000);
+  assert.equal(proj.session.preDurationMs, 240000);
   assert.equal(proj.session.postDurationMs, 300000);
 });
 
@@ -1201,33 +1202,88 @@ test('GRP-EDIT: student delete/reopen/repost during GROUP_UPLOAD + teacher singl
   assert.equal(h.tApi('v2_teacherDeleteGroupPage', { sessionId: s.sessionId, groupId: 'G01', page: 1 }).code, 'SESSION_ARCHIVED');
 });
 
-test('SCRIPT-60MIN: PREP check-in, 3-min Pre + 18/2/4/3-min activity timers, starHighlights presenter, wrench toggle & optional extra reviews', () => {
+test('SCRIPT-60MIN: external clock, manual transitions, early check-in and no premature quiz access', () => {
+  const h = createV2Harness();
+  const roster = setupClass(h, 'ม.4/1', 6, 96101);
+  const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'External clock' });
+  const sessionId = s.sessionId;
+  const identity = i => {
+    const studentId = roster[i].student_id;
+    const claim = h.ok('v2_confirmIdentity', { room: s.room, studentId, deviceId: 'external-' + i });
+    return { sessionId, studentId, claimToken: claim.claimToken };
+  };
+  const student = identity(0);
+  const checkPhase = (session, expected) => {
+    assert.equal(session.phase, expected);
+    assert.equal(session.phaseDeadline, null, expected);
+    assert.equal(session.timerDurationMs, null, expected);
+    assert.equal(session.timerPausedRemainingMs, null, expected);
+  };
+  const open = phase => checkPhase(h.tOk('v2_setPhase', { sessionId, phase }), phase);
+  const close = phase => checkPhase(h.tOk('v2_closePhase', { sessionId }), phase);
+  const snapshot = () => h.ok('v2_studentSnapshot', student);
+  checkPhase(s, 'PREP');
+  assert.equal(snapshot().preQuiz, null);
+  open('PRE_OPEN');
+  assert.equal(snapshot().session.preDurationMs, 240000);
+  h.advance(240001);
+  checkPhase(snapshot().session, 'PRE_OPEN');
+  assert.equal(snapshot().preQuiz.items.length, 3);
+  close('PRE_CLOSED');
+  open('DEMO');
+  open('GROUP_REGISTER');
+  h.ok('v2_registerGroup', { ...student, groupId: 'G01', memberIds: roster.slice(0, 2).map(r => r.student_id) });
+  assert.equal(snapshot().group.myGroup.canEditUpload, false);
+  open('GROUP_UPLOAD');
+  assert.equal(snapshot().group.myGroup.canEditUpload, true);
+  close('PEER_REVIEW');
+  close('GROUP_DISCUSS');
+  open('B_PRACTICE');
+  const second = identity(2);
+  assert.equal(h.ok('v2_studentSnapshot', second).postQuiz, null);
+  const post = {
+    submissionKey: 'external-post-0001', answers: { 'POST-1': 'O1', 'POST-2': 'O1', 'POST-3': 'O1', 'POST-4': 'O1' },
+    selfAssess: 'PARTIAL', nextStep: 'ทบทวนเรื่องแขนโมเมนต์'
+  };
+  assert.equal(h.api('v2_submitPost', { ...student, ...post }).code, 'NOT_OPEN');
+  open('POST_OPEN');
+  assert.equal(snapshot().session.postDurationMs, 300000);
+  h.advance(300001);
+  checkPhase(h.tOk('v2_projection', { sessionId }).session, 'POST_OPEN');
+  assert.equal(snapshot().postQuiz.items.length, 4);
+  const receipt = h.ok('v2_submitPost', { ...student, ...post }).receipt;
+  close('POST_CLOSED');
+  assert.equal(h.api('v2_submitPost', { ...second, ...post, submissionKey: 'external-post-0002' }).code, 'NOT_OPEN');
+  assert.equal(h.ok('v2_submitPost', { ...student, ...post }).receipt, receipt);
+});
+
+test('Explicit timer API compatibility: 4-min Pre + 18/2/4/5-min activities, presenter and optional extra reviews', () => {
   const h = createV2Harness();
   const roster = setupClass(h, 'ม.4/1', 12, 96101);
   const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'REAL', label: '60-Min Script Alignment', groupCount: 4 });
-  assert.equal(s.preDurationMs, 180000);
+  assert.equal(s.preDurationMs, 240000);
   assert.equal(s.postDurationMs, 300000);
 
-  // 1. Student checks in during PREP (waiting room before 3-min timer starts)
+  // 1. Student checks in during PREP.
   const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[0].student_id, deviceId: 'scr-dev-01' });
   const prepSnap = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
   assert.equal(prepSnap.session.phase, 'PREP');
   assert.equal(prepSnap.preQuiz, null);
 
-  // Open PRE_OPEN (3 min), verify +1 min extend, pause/freeze & resume WITHOUT closing or advancing phase!
-  const preOpen = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN' });
-  assert.equal(preOpen.phaseDeadline - preOpen.serverNow, 180000);
+  // Only legacy callers that explicitly opt in can start a pacing cue.
+  const preOpen = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PRE_OPEN', startTimer: true });
+  assert.equal(preOpen.phaseDeadline - preOpen.serverNow, 240000);
   const extPre = h.tOk('v2_updateConfig', { sessionId: s.sessionId, timerAction: 'extend' });
   assert.equal(extPre.phaseDeadline - preOpen.phaseDeadline, 60000);
   h.advance(30000);
   const pausedPre = h.tOk('v2_updateConfig', { sessionId: s.sessionId, timerAction: 'pause' });
   assert.equal(pausedPre.phase, 'PRE_OPEN');
   assert.equal(pausedPre.phaseDeadline, null);
-  assert.equal(pausedPre.timerPausedRemainingMs, 210000);
+  assert.equal(pausedPre.timerPausedRemainingMs, 270000);
   const resumedPre = h.tOk('v2_updateConfig', { sessionId: s.sessionId, timerAction: 'resume' });
   assert.equal(resumedPre.phase, 'PRE_OPEN');
   assert.equal(resumedPre.timerPausedRemainingMs, null);
-  assert.equal(resumedPre.phaseDeadline - resumedPre.serverNow, 210000);
+  assert.equal(resumedPre.phaseDeadline - resumedPre.serverNow, 270000);
 
   // Waiting student now immediately receives PreQuiz without re-login!
   const openSnap = h.ok('v2_studentSnapshot', { sessionId: s.sessionId, studentId: roster[0].student_id, claimToken: c1.claimToken });
@@ -1236,7 +1292,7 @@ test('SCRIPT-60MIN: PREP check-in, 3-min Pre + 18/2/4/3-min activity timers, sta
 
   // 2. Soft activity timers: GROUP_REGISTER (18m), GROUP_UPLOAD (2m), PEER_REVIEW (4m) + stop/start
   h.tOk('v2_closePhase', { sessionId: s.sessionId });
-  const gr = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_REGISTER' });
+  const gr = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_REGISTER', startTimer: true });
   assert.equal(gr.phaseDeadline - gr.serverNow, 1080000);
 
   const c2 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[3].student_id, deviceId: 'scr-dev-02' });
@@ -1245,10 +1301,10 @@ test('SCRIPT-60MIN: PREP check-in, 3-min Pre + 18/2/4/3-min activity timers, sta
   h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[3].student_id, claimToken: c2.claimToken, groupId: 'G02', memberIds: [roster[3].student_id, roster[4].student_id] });
   h.ok('v2_registerGroup', { sessionId: s.sessionId, studentId: roster[6].student_id, claimToken: c3.claimToken, groupId: 'G03', memberIds: [roster[6].student_id, roster[7].student_id] });
 
-  const gu = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_UPLOAD' });
+  const gu = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_UPLOAD', startTimer: true });
   assert.equal(gu.phaseDeadline - gu.serverNow, 120000);
 
-  const pr = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PEER_REVIEW' });
+  const pr = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'PEER_REVIEW', startTimer: true });
   assert.equal(pr.phaseDeadline - pr.serverNow, 240000);
 
   // G01 -> G02 (3 stars) and G02 -> G03 (3 stars) -> TIE between G02 and G03!
@@ -1277,14 +1333,14 @@ test('SCRIPT-60MIN: PREP check-in, 3-min Pre + 18/2/4/3-min activity timers, sta
   assert.equal(projWin.starHighlights.effectivePresenterGroupId, 'G03');
   assert.ok(!JSON.stringify(projWin).includes('นักเรียนทดสอบ'), 'Projector must remain strictly zero PII');
 
-  // 3. B_PRACTICE starts untimed for wrench chat, wrench reveal persists, start timer -> 3 min (180000ms)
+  // 3. Wrench chat is untimed. The subsequent paper exercise is 5 min.
   h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'GROUP_DISCUSS' });
   const bp = h.tOk('v2_setPhase', { sessionId: s.sessionId, phase: 'B_PRACTICE' });
   assert.equal(bp.phaseDeadline, null);
   const wr = h.tOk('v2_updateConfig', { sessionId: s.sessionId, projectorWrenchReveal: true });
   assert.equal(wr.projectorWrenchReveal, true);
   const bpTimed = h.tOk('v2_updateConfig', { sessionId: s.sessionId, timerAction: 'start' });
-  assert.equal(bpTimed.phaseDeadline - bpTimed.serverNow, 180000);
+  assert.equal(bpTimed.phaseDeadline - bpTimed.serverNow, 300000);
 });
 
 test('DUP-STAR & 8-TEAM-BOARD: strict single-vote lock across teammates/remaps/paper + zero-PII 8-team projection board', () => {

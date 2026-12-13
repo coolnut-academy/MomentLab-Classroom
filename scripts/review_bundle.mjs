@@ -25,7 +25,8 @@ const context = vm.createContext({
   }
 });
 
-vm.runInContext(readFileSync(bundlePath, 'utf8'), context, { timeout: 5000 });
+const bundle = readFileSync(bundlePath, 'utf8');
+vm.runInContext(bundle, context, { timeout: 5000 });
 const html = context.doGet().getContent();
 const folder = root + '.private/render-review/';
 mkdirSync(folder, { recursive: true });
@@ -53,7 +54,15 @@ assert.ok(!html.includes('MomentCheck'), 'Stale MomentCheck branding must NOT ap
 assert.ok(!html.includes('ทอร์ก'), 'Forbidden term ทอร์ก must NOT appear in V2 frontend HTML.');
 
 // Strict secret & answer-key leak checks!
-assert.ok(!html.includes(context.TEACHER_SECRET_CODE), 'Teacher secret must stay out of HTML.');
+const teacherCode = useFixture
+  ? 'SYNTHETIC-FIXTURE-TEACHER-2026'
+  : readFileSync(root + '.private/teacher-access.txt', 'utf8').trim().split(/\r?\n/)[0].trim();
+assert.ok(teacherCode && !bundle.includes(teacherCode), 'Teacher password must stay out of Code.gs.');
+assert.ok(context.digest_(context.MC_SECRET_SALT + teacherCode) === context.MC_SECRET_HASH,
+  'Teacher verifier does not match the configured password.');
+for (const value of [teacherCode, context.MC_SECRET_SALT, context.MC_SECRET_HASH]) {
+  assert.ok(value && !html.includes(value), 'Teacher credentials must stay out of HTML.');
+}
 for (const forbidden of [
   'MC_SECRET_HASH', 'MC_SECRET_SALT', 'ML_PRIVATE_CONFIG',
   'CORRECT_ARM', 'EQ_SUM_MOMENTS', 'APP_CORRECT', 'correctCanonicalId',

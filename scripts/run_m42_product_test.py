@@ -5,7 +5,7 @@ Supports:
   - Live production run (GitHub Pages + live GAS):   python scripts/run_m42_product_test.py --prod
 
 Curates ONLY directly insertable lesson-plan screenshots into root `lesson-plan-images/`
-(zero temp files, zero report JSON, zero preview banner, zero toast obstruction).
+(no temp files or report JSON, local screenshots retain the TEST label).
 Temporary synthetic worksheets and telemetry report are stored separately in `.private/m42-prod-run/`.
 """
 from pathlib import Path
@@ -13,7 +13,6 @@ import argparse
 import base64
 import csv
 import json
-import shutil
 import statistics
 import subprocess
 import sys
@@ -52,12 +51,12 @@ PREDICT_REASONS_POOL = [
 ]
 
 PEER_COMMENTS_BY_FROM = {
-    'G01': (3, 'วัดแขนโมเมนต์จากจุดหมุน 50 cm ถูกต้อง แสดงวิธีคิด ΣM ทวนเข็ม = ΣM ตามเข็ม และสรุปผลทดลองชัดเจน'),
-    'G02': (3, 'บันทึกตำแหน่งตุ้มครบทั้ง 3 การทดลอง คำนวณหน่วย SI ถูกต้อง และอธิบายผลคลาดเคลื่อนจากแรงเสียดทานได้ดี'),
+    'G01': (3, 'วัดแขนโมเมนต์จากจุดหมุนของกลุ่มได้ถูกต้อง แสดงวิธีคิด ΣM ทวนเข็ม = ΣM ตามเข็ม และสรุปผลทดลองชัดเจน'),
+    'G02': (3, 'บันทึกตำแหน่งตุ้มและจุดศูนย์กลางมวลครบ คำนวณหน่วย SI ถูกต้อง และอธิบายผลคลาดเคลื่อนจากแรงเสียดทานได้ดี'),
     'G03': (2, 'คำนวณตำแหน่งสมดุลถูกต้อง แต่อยากให้ระบุทิศโมเมนต์ของน้ำหนักไม้เมตรเมื่อเลื่อนจุดหมุนให้ชัดขึ้น'),
     'G04': (3, 'แผนภาพไม้เมตรชัดเจน แยกแยะตำแหน่งบนสเกลกับแขนโมเมนต์ได้ถูกต้อง ครบถ้วนทุกขั้นตอน'),
     'G05': (2, 'วิธีคำนวณถูกแล้ว ควรเพิ่มหน่วย N·m ในบรรทัดสรุปและอธิบายเหตุผลเมื่อมวลไม่เท่ากันให้ละเอียดขึ้น'),
-    'G06': (3, 'เปรียบเทียบค่าทางทฤษฎีกับผลทดลองจริงได้ชัดเจน อธิบายสาเหตุที่จุดหมุนตรง COM ไม่เกิดโมเมนต์ได้ดี'),
+    'G06': (3, 'เปรียบเทียบค่าทางทฤษฎีกับผลทดลองจริงได้ชัดเจน อธิบายทิศโมเมนต์ของน้ำหนักไม้เมตรได้ดี'),
     'G07': (3, 'เขียนสมการสมดุลต่อการหมุนครบถ้วน อ่านง่าย และสรุปเงื่อนไขสมดุลได้ตรงประเด็น'),
     'G08': (3, 'จัดตารางบันทึกผลเป็นระเบียบ คำนวณแขนโมเมนต์แม่นยำ และอธิบายทิศตามเข็ม–ทวนเข็มได้ชัดเจนมาก'),
 }
@@ -89,7 +88,16 @@ def render_worksheet_pngs(browser, ws_dir: Path, students_by_id: dict):
             f"{students_by_id[sid]['first_name']} (เลขที่ {students_by_id[sid]['student_no']})"
             for sid in member_ids
         )
-        exp_pos = [70.0, 69.8, 70.2, 70.0, 69.9, 70.1, 70.0, 69.7][idx]
+        # Synthetic readings for the off-centre Worksheet A setup in the teacher script.
+        seat_sum = sum(int(students_by_id[sid]['student_no']) for sid in member_ids)
+        pivot = 44 + seat_sum % 3
+        left_arm = pivot - 20
+        meter_arm = 50 - pivot
+        right_arm = (100 * left_arm - 320 * meter_arm) / 50
+        expected = pivot + right_arm
+        exp_pos = expected + [0, -0.2, 0.2, 0, -0.1, 0.1, 0, -0.3][idx]
+        pivot_x = 60 + 6.4 * pivot
+        right_x = 60 + 6.4 * expected
         p1_html = f"""<!doctype html><html lang="th"><head><meta charset="utf-8">
         <style>
           body{{margin:0;padding:36px;background:#ffffff;font-family:"IBM Plex Sans Thai","Leelawadee UI",Tahoma,sans-serif;color:#0f172a}}
@@ -112,31 +120,34 @@ def render_worksheet_pngs(browser, ws_dir: Path, students_by_id: dict):
           <h2>1. แผนภาพการจัดอุปกรณ์ทดลองไม้เมตร (สเกล 0–100 cm)</h2>
           <svg viewBox="0 0 760 190" width="100%" style="background:#ffffff;border:1.5px solid #cbd5e1;border-radius:8px">
             <rect x="60" y="65" width="640" height="18" rx="4" fill="#f6d58e" stroke="#9a6418" stroke-width="2"/>
-            <polygon points="380,83 364,125 396,125" fill="#1d4ed8"/>
-            <text x="380" y="145" text-anchor="middle" font-size="14" font-weight="700" fill="#0f172a">จุดหมุน = COM = 50 cm</text>
-            <line x1="316" y1="83" x2="316" y2="128" stroke="#1d4ed8" stroke-width="2.5"/>
-            <rect x="286" y="128" width="60" height="32" rx="6" fill="#1d4ed8"/>
-            <text x="316" y="149" text-anchor="middle" font-size="14" fill="#fff" font-weight="700">100 g</text>
-            <text x="316" y="55" text-anchor="middle" font-size="13" fill="#0f172a">40 cm (d₁=10 cm)</text>
-            <line x1="508" y1="83" x2="508" y2="128" stroke="#0369a1" stroke-width="2.5"/>
-            <rect x="478" y="128" width="60" height="32" rx="6" fill="#0369a1"/>
-            <text x="508" y="149" text-anchor="middle" font-size="14" fill="#fff" font-weight="700">50 g</text>
-            <text x="508" y="55" text-anchor="middle" font-size="13" fill="#0f172a">{exp_pos:.1f} cm (d₂≈20 cm)</text>
+            <polygon points="{pivot_x},83 {pivot_x-16},125 {pivot_x+16},125" fill="#1d4ed8"/>
+            <text x="{pivot_x}" y="149" text-anchor="middle" font-size="14" font-weight="700" fill="#0f172a">จุดหมุน {pivot} cm</text>
+            <line x1="188" y1="83" x2="188" y2="128" stroke="#1d4ed8" stroke-width="2.5"/>
+            <rect x="158" y="128" width="60" height="32" rx="6" fill="#1d4ed8"/>
+            <text x="188" y="149" text-anchor="middle" font-size="14" fill="#fff" font-weight="700">100 g</text>
+            <text x="188" y="55" text-anchor="middle" font-size="14" fill="#0f172a">20 cm</text>
+            <path d="M380 40V60 M374 53L380 61L386 53" stroke="#b91c1c" stroke-width="2" fill="none"/>
+            <text x="380" y="31" text-anchor="middle" font-size="14" fill="#b91c1c">มวลไม้เมตร 320 g · COM 50 cm</text>
+            <line x1="{right_x}" y1="83" x2="{right_x}" y2="128" stroke="#0369a1" stroke-width="2.5"/>
+            <rect x="{right_x-30}" y="128" width="60" height="32" rx="6" fill="#0369a1"/>
+            <text x="{right_x}" y="149" text-anchor="middle" font-size="14" fill="#fff" font-weight="700">50 g</text>
+            <text x="{right_x}" y="55" text-anchor="middle" font-size="14" fill="#0f172a">{expected:.1f} cm</text>
           </svg>
-          <h2>2. ตารางบันทึกผลการทดลอง (g = 9.8 m/s²)</h2>
+          <h2>2. ระยะแขนโมเมนต์และทิศการหมุน</h2>
+          <p>ผลรวมเลขที่ {seat_sum} หาร 3 เหลือเศษ {seat_sum % 3} ตั้งจุดหมุนที่ {pivot} cm ตรงขีดดำกลางสันฐานรอง</p>
           <table>
-            <thead><tr><th>การทดลอง</th><th>มวลซ้าย (g)</th><th>ตำแหน่งซ้าย (cm)</th><th>d₁ (m)</th><th>มวลขวา (g)</th><th>ตำแหน่งขวาจริง (cm)</th><th>d₂ (m)</th></tr></thead>
+            <thead><tr><th>วัตถุ</th><th>มวล (g)</th><th>ตำแหน่ง (cm)</th><th>ระยะแขน (cm)</th><th>ทิศโมเมนต์</th></tr></thead>
             <tbody class="hand">
-              <tr><td>ครั้งที่ 1</td><td>100</td><td>40.0</td><td>0.10</td><td>50</td><td>{exp_pos:.1f}</td><td>{(exp_pos-50)/100:.3f}</td></tr>
-              <tr><td>ครั้งที่ 2</td><td>100</td><td>35.0</td><td>0.15</td><td>50</td><td>80.0</td><td>0.300</td></tr>
-              <tr><td>ครั้งที่ 3</td><td>150</td><td>40.0</td><td>0.10</td><td>100</td><td>65.0</td><td>0.150</td></tr>
+              <tr><td>ตุ้มซ้าย</td><td>100</td><td>20</td><td>{left_arm}</td><td>ทวนเข็ม</td></tr>
+              <tr><td>ไม้เมตร</td><td>320</td><td>50</td><td>{meter_arm}</td><td>ตามเข็ม</td></tr>
+              <tr><td>ตุ้มขวา</td><td>50</td><td>{expected:.1f}</td><td>{right_arm:.1f}</td><td>ตามเข็ม</td></tr>
             </tbody>
           </table>
-          <h2>3. การคำนวณตรวจสอบเงื่อนไขสมดุลต่อการหมุน</h2>
+          <h2>3. คำนวณตำแหน่งแขวนตุ้ม 50 g</h2>
           <div class="box hand">
-            • โมเมนต์ทวนเข็มนาฬิกา: M<sub>ทวน</sub> = F₁ × d₁ = (0.100 × 9.8) × 0.10 = 0.098 N·m<br>
-            • โมเมนต์ตามเข็มนาฬิกา: M<sub>ตาม</sub> = F₂ × d₂ = (0.050 × 9.8) × {(exp_pos-50)/100:.3f} = {0.050*9.8*(exp_pos-50)/100:.4f} N·m<br>
-            • เปรียบเทียบค่าทางทฤษฎี (70.0 cm) กับค่าทดลองจริง ({exp_pos:.1f} cm) พบว่าใกล้เคียงกันมาก
+            เมื่อสมดุล ผลรวมโมเมนต์ทวนเข็มเท่ากับผลรวมโมเมนต์ตามเข็ม ตัดค่า g ที่เหมือนกันออก<br>
+            100 × {left_arm} = 320 × {meter_arm} + 50 × (x − {pivot})<br>
+            x − {pivot} = {right_arm:.1f} cm จึงต้องแขวนที่ตำแหน่ง x = {expected:.1f} cm
           </div>
         </div></body></html>"""
 
@@ -156,22 +167,21 @@ def render_worksheet_pngs(browser, ws_dir: Path, students_by_id: dict):
             <p><strong>ห้อง:</strong> ม.4/2 (ชุดข้อมูลจำลอง) &nbsp;|&nbsp; <strong>กลุ่ม:</strong> {gid}</p>
             <p><strong>สมาชิกกลุ่ม:</strong> {member_line}</p>
           </div>
-          <h2>4. กรณีเลื่อนจุดหมุนออกจากศูนย์กลางมวล (เช่น จุดหมุนที่ 40 cm, COM ที่ 50 cm)</h2>
+          <h2>4. ผลทดลองและการอธิบาย</h2>
           <div class="box hand">
-            • น้ำหนักของไม้เมตรกระทำลงที่จุดศูนย์กลางมวล (50 cm) ซึ่งอยู่ทางขวาของจุดหมุน 40 cm<br>
-            • จึงเกิดโมเมนต์ของแรงจากน้ำหนักไม้เมตรในทิศ <strong>ตามเข็มนาฬิกา</strong> โดยมีแขนโมเมนต์ d = |50 − 40| = 10 cm (0.10 m)<br>
-            • การคำนวณสมดุลจึงต้องนำโมเมนต์จากน้ำหนักไม้เมตรมารวมในสมการด้วยทุกครั้ง
+            เมื่อแขวนตุ้ม 50 g ที่ {exp_pos:.1f} cm ไม้เมตรอยู่ในแนวระดับ<br>
+            ค่าที่อ่านได้ต่างจากค่าคำนวณ {abs(exp_pos-expected):.1f} cm โดยอาจมีความคลาดเคลื่อนจากการเล็งเส้นขีดกลางสันฐานรอง<br>
+            น้ำหนักไม้เมตรกระทำที่ตำแหน่ง 50 cm อยู่ทางขวาของจุดหมุน {pivot} cm<br>
+            จึงเกิดโมเมนต์ตามเข็มนาฬิกา มีระยะแขน {meter_arm} cm
           </div>
-          <h2>5. ข้อสรุปของกลุ่ม {gid}</h2>
+          <h2>5. เสนอวิธีวางให้สมดุลอีกแบบ</h2>
           <div class="box hand">
-            1) แขนโมเมนต์ (d) ต้องวัดระยะตั้งฉากจากจุดหมุนไปยังแนวแรง ไม่ใช่ตัวเลขตำแหน่งบนสเกลไม้เมตร<br>
-            2) คานจะอยู่ในสภาวะสมดุลต่อการหมุนเมื่อ <strong>ΣM<sub>ทวนเข็ม</sub> = ΣM<sub>ตามเข็ม</sub></strong><br>
-            3) วัตถุที่มีมวลไม่เท่ากันสามารถสมดุลกันได้ หากวัตถุที่มวลน้อยกว่ามีแขนโมเมนต์ยาวกว่าในสัดส่วนผกผัน
+            คงจุดหมุนไว้ที่เดิม เลื่อนตุ้ม 100 g จาก 20 ไป 22 cm เข้าหาจุดหมุน 2 cm<br>
+            ตุ้ม 50 g มีมวลครึ่งหนึ่ง จึงต้องเลื่อนเข้าหาจุดหมุน 4 cm ไปที่ {expected-4:.1f} cm<br>
+            ตรวจสอบได้จาก 100 × {left_arm-2} = 320 × {meter_arm} + 50 × {right_arm-4:.1f}
           </div>
-          <h2>6. ข้อสังเกตจากการทดลองจริง</h2>
-          <div class="box hand">
-            ค่าที่วัดได้จริง ({exp_pos:.1f} cm) อาจคลาดเคลื่อนจากค่าทางทฤษฎี (70.0 cm) เล็กน้อยประมาณ ±0.2 cm เนื่องจากความฝืดที่จุดรองรับและตำแหน่งจุดศูนย์กลางมวลจริงของไม้เมตรแต่ละอัน
-          </div>
+          <h2>แก้ไขหลังอ่านข้อเสนอแนะของเพื่อน</h2>
+          <p>ใช้ปากกาต่างสีและเก็บคำตอบเดิมไว้</p>
         </div></body></html>"""
 
         p1_path = ws_dir / f'{gid}_page1.png'
@@ -307,8 +317,6 @@ def main():
         ROOT / 'lesson-plan-images' if mode == 'prod' else ROOT / '.private/m42-local-curated'
     )
     meta_dir = ROOT / ('.private/m42-prod-run' if mode == 'prod' else '.private/m42-local-run')
-    if images_dir.exists():
-        shutil.rmtree(images_dir)
     images_dir.mkdir(parents=True, exist_ok=True)
     meta_dir.mkdir(parents=True, exist_ok=True)
 
@@ -358,7 +366,10 @@ def main():
                 bugs.append(f'Theme {theme} expected body bg {expected_bg}, got {actual_bg}')
 
         def snap(pg, filename, desc, full_page=True, max_height=0):
-            pg.evaluate('const t = document.getElementById("toast"); if (t) { t.style.transition = "none"; t.classList.remove("show"); t.style.opacity = "0"; }')
+            pg.wait_for_function('() => !polling && !busyTasks.length')
+            pg.evaluate('window.scrollTo(0, 0)')
+            pg.mouse.move(0, 0)
+            shot_style = '#toast, #globalProgressBar, #globalBusyPill { visibility: hidden !important; }'
             ov = pg.evaluate('document.documentElement.scrollWidth > window.innerWidth + 1')
             if ov:
                 bugs.append(f'Horizontal overflow on {filename} ({pg.viewport_size})')
@@ -366,11 +377,18 @@ def main():
             if max_height > 0:
                 doc_h = pg.evaluate('document.documentElement.scrollHeight')
                 w = pg.viewport_size['width']
-                pg.screenshot(path=str(path), full_page=True, clip={'x': 0, 'y': 0, 'width': w, 'height': min(doc_h, max_height)})
+                pg.screenshot(path=str(path), style=shot_style, full_page=True, clip={'x': 0, 'y': 0, 'width': w, 'height': min(doc_h, max_height)})
             else:
-                pg.screenshot(path=str(path), full_page=full_page)
+                pg.screenshot(path=str(path), style=shot_style, full_page=full_page)
             screenshots.append({'file': filename, 'desc': desc, 'viewport': pg.viewport_size, 'overflow': ov})
             print(f'  [SHOT] {filename} — {desc}', flush=True)
+
+        def switch_phase(phase):
+            button = t_page.locator(f'[data-jump-phase="{phase}"]')
+            button.click()
+            t_page.locator(f'[data-jump-phase="{phase}"].primary').wait_for()
+            t_page.wait_for_function('phase => !polling && dashboard.session.phase === phase', arg=phase)
+            assert t_page.evaluate('dashboard.session.phaseDeadline') is None
 
         with sync_playwright() as p:
             browser = p.chromium.launch()
@@ -435,12 +453,10 @@ def main():
             t_page.locator('#csPreviewDiagram svg').wait_for(timeout=30000)
             t_page.locator('#csPurpose').select_option('TEST')
             t_page.locator('#csLabel').fill('โมเมนต์ของแรง · คาบ 1 (ม.4/2)')
-            t_page.locator('#csPreMin').fill('15')
-            t_page.locator('#csPostMin').fill('15')
             t_page.locator('#csPredictA').select_option('40')
             t0_create = time.perf_counter()
             t_page.locator('#csSubmitBtn').click()
-            t_page.locator('[data-next-phase="PRE_OPEN"]').wait_for(timeout=65000)
+            t_page.locator('[data-jump-phase="PRE_OPEN"]').wait_for(timeout=65000)
             create_ms = round((time.perf_counter() - t0_create) * 1000, 1)
             t_page.locator('.subtab[data-teacher-tab="overview"]').click()
             t_page.wait_for_function('() => !polling && Boolean(dashboard)', timeout=30000)
@@ -452,16 +468,13 @@ def main():
             # 3. PRE_OPEN — ALL 30 MOCK STUDENTS COMPLETE PRECHECK + PREDICT
             # ------------------------------------------------------------------
             print('Step 3: PRE_OPEN & all 30 mock students...', flush=True)
-            t_page.locator('[data-next-phase="PRE_OPEN"]').click()
-            t_page.locator('#confirmPhaseBtn').click()
-            t_page.locator('[data-next-phase="PRE_CLOSED"]').wait_for()
-
+            assert t_page.evaluate('[dashboard.session.preDurationMs, dashboard.session.postDurationMs]') == [240000, 300000]
             s_page.goto(web_url, wait_until='networkidle')
             set_theme(s_page, 'light')
             s_page.locator('[data-select-room="ม.4/2"].active-room').wait_for(timeout=30000)
             s_page.locator('[data-select-room="ม.4/2"]').click()
             s_page.locator('[data-open-menu="pre"].open').wait_for()
-            snap(s_page, '03_student_3menus_mobile.png', 'หน้าเมนู 3 กิจกรรมหลักฝั่งนักเรียน (ขณะเปิด Precheck + Predict)')
+            snap(s_page, '03_student_3menus_mobile.png', 'หน้าเมนู 3 กิจกรรมหลักฝั่งนักเรียน (ช่วงยืนยันตัวตนก่อนเริ่ม)')
 
             s_page.locator('[data-open-menu="pre"]').click()
             s_page.locator('#studentIdInput').fill('94201')
@@ -469,6 +482,18 @@ def main():
             s_page.locator('#confirmIdBtn').wait_for()
             snap(s_page, '04_student_id_confirm_mobile.png', 'หน้าจอยืนยันตัวตนด้วยรหัสนักเรียน 5 หลัก (94201 จำลอง)')
             s_page.locator('#confirmIdBtn').click()
+            s_page.locator('.stage').wait_for()
+            assert s_page.evaluate('studentSnap.preQuiz') is None
+            claims = {'94201': s_page.evaluate('studentClaim.claimToken')}
+            for st in roster[1:]:
+                sid = st['student_id']
+                claims[sid] = api.call('v2_confirmIdentity', {
+                    'room': 'ม.4/2', 'studentId': sid, 'deviceId': f'm42-v2-dev-{sid}'
+                })['claimToken']
+            t_page.locator('#activity1Control [data-action="refresh"]').click()
+            t_page.wait_for_function('() => !polling && dashboard.counts.confirmedCount === 30')
+            switch_phase('PRE_OPEN')
+            snap(t_page, '04b_teacher_pre_open.png', 'ครูเปิดรับ Precheck + Predict รวม 4 นาที', full_page=False)
             s_page.locator('#preQuizForm').wait_for()
 
             snap_json = s_page.evaluate('JSON.stringify(studentSnap)')
@@ -488,15 +513,10 @@ def main():
             s_page.locator('.receipt').wait_for()
             snap(s_page, '06_student_pre_receipt_mobile.png', 'ใบยืนยันส่ง Precheck + Predict จากเซิร์ฟเวอร์ (ไม่เฉลยระหว่างทำ)')
 
-            claims = {'94201': s_page.evaluate('studentClaim.claimToken')}
             for st in roster[1:]:
                 sid = st['student_id']
                 seat = int(st['student_no'])
-                conf = api.call('v2_confirmIdentity', {
-                    'room': 'ม.4/2', 'studentId': sid, 'deviceId': f'm42-v2-dev-{seat:02d}'
-                })
-                tok = conf['claimToken']
-                claims[sid] = tok
+                tok = claims[sid]
                 st_snap = api.call('v2_studentSnapshot', {
                     'sessionId': session_id, 'studentId': sid, 'claimToken': tok
                 })
@@ -510,9 +530,7 @@ def main():
                 if seat % 10 == 0:
                     print(f'  Precheck submitted: {seat}/30...', flush=True)
 
-            t_page.locator('[data-next-phase="PRE_CLOSED"]').click()
-            t_page.locator('#confirmPhaseBtn').click()
-            t_page.locator('[data-next-phase="DEMO"]').wait_for()
+            switch_phase('PRE_CLOSED')
             api.call('v2_updateConfig', {'sessionId': session_id, 'presentCount': 30}, teacher_token)
             t_page.locator('.page-heading [data-action="refresh"]').click()
             t_page.wait_for_function('() => !polling && dashboard?.counts?.preDigitalCount === 30 && dashboard?.counts?.presentCount === 30', timeout=60000)
@@ -527,9 +545,7 @@ def main():
             # 4. DEMO & SANITIZED PROJECTOR (LIGHT PURE-WHITE & NIGHT PURE-BLACK!)
             # ------------------------------------------------------------------
             print('Step 4: Sanitized Projector views (Light white & Night pure black)...', flush=True)
-            t_page.locator('[data-next-phase="DEMO"]').click()
-            t_page.locator('[data-next-phase="GROUP_REGISTER"]').wait_for()
-            t_page.locator('[data-action="projectPredict"]').click()
+            t_page.locator('#activity1Control [data-action="projectPredict"]').click()
             t_page.locator('.projection').wait_for()
 
             proj_text = t_page.locator('.projection').inner_text()
@@ -555,22 +571,22 @@ def main():
             set_theme(t_page, 'dark')
             snap(t_page, '10_projector_predict_night.png', 'จอฉายสาธารณะ: โจทย์ Predict ข้อ 4 + เฉลยทีละขั้น 1–4 + คานสมดุล (โหมดกลางคืน พื้นดำสนิท)')
 
-            # Tilted beam at 60 cm in Night Mode (pure black!)
-            for _ in range(10):
+            # Tilted beam at 65 cm in Night Mode (pure black!)
+            for _ in range(5):
                 t_page.locator('[data-sim-step="-1"]').click()
             t_page.wait_for_timeout(200)
-            snap(t_page, '11_projector_beam_tilted_night.png', 'จอฉายสาธารณะ: แบบจำลองคานเอียงเมื่อวางตุ้มที่ 60 cm (โหมดกลางคืน พื้นดำสนิท)')
+            snap(t_page, '11_projector_beam_tilted_night.png', 'จอฉายสาธารณะ: แบบจำลองคานเอียงเมื่อวางตุ้มที่ 65 cm (โหมดกลางคืน พื้นดำสนิท)')
             t_page.locator('[data-action="resetSim"]').click()
             set_theme(t_page, 'light')
             t_page.locator('[data-action="goTeacher"]').click()
-            t_page.locator('[data-next-phase="GROUP_REGISTER"]').wait_for()
+            t_page.locator('.subtab[data-teacher-tab="groups"]').click()
 
             # ------------------------------------------------------------------
             # 5. GROUP WORKSPACE: 8 GROUPS (30 STUDENTS) + 16 DRIVE UPLOADS + 8 PEER REVIEWS
             # ------------------------------------------------------------------
             print('Step 5: Group Register (8 groups) + 16 Drive uploads + 8 Peer Reviews...', flush=True)
-            t_page.locator('[data-next-phase="GROUP_REGISTER"]').click()
-            t_page.locator('[data-next-phase="GROUP_UPLOAD"]').wait_for()
+            switch_phase('GROUP_REGISTER')
+            snap(t_page, '11b_teacher_group_register.png', 'ครูเปิดลงทะเบียนและทำใบงาน A 18 นาที', full_page=False)
 
             s_page.locator('[data-action="goRoom"]').first.click()
             s_page.locator('[data-open-menu="group"].open').wait_for()
@@ -592,8 +608,10 @@ def main():
                     'groupId': gid, 'memberIds': members
                 })
 
-            t_page.locator('[data-next-phase="GROUP_UPLOAD"]').click()
-            t_page.locator('[data-next-phase="PEER_REVIEW"]').wait_for()
+            t_page.locator('#activity2Control [data-action="refreshBoard"]').click()
+            t_page.wait_for_function('() => dashboard.counts.groupsRegistered === 8')
+            switch_phase('GROUP_UPLOAD')
+            snap(t_page, '12b_teacher_upload.png', 'ครูเปิดรับภาพ 2 หน้า 2 นาที', full_page=False)
 
             s_page.locator('[data-action="goRoom"]').first.click()
             s_page.locator('[data-open-menu="group"]').click()
@@ -623,9 +641,8 @@ def main():
                 })
                 print(f'  Uploaded & finalized {gid}', flush=True)
 
-            t_page.locator('[data-next-phase="PEER_REVIEW"]').click()
-            t_page.locator('#confirmPhaseBtn').click()
-            t_page.locator('[data-next-phase="GROUP_DISCUSS"]').wait_for()
+            switch_phase('PEER_REVIEW')
+            snap(t_page, '13b_teacher_peer_review.png', 'ครูเปิดประเมินเพื่อนและโหวตดาว 4 นาที', full_page=False)
 
             s_page.locator('[data-action="goRoom"]').first.click()
             s_page.locator('[data-open-menu="group"]').click()
@@ -651,9 +668,7 @@ def main():
                     'submissionKey': f'm42-rev-{from_gid}-{to_gid}-{session_id[:6]}'
                 })
 
-            t_page.locator('[data-next-phase="GROUP_DISCUSS"]').click()
-            t_page.locator('#confirmPhaseBtn').click()
-            t_page.locator('[data-next-phase="B_PRACTICE"]').wait_for()
+            switch_phase('GROUP_DISCUSS')
 
             s_page.locator('[data-action="goRoom"]').first.click()
             s_page.locator('[data-open-menu="group"]').click()
@@ -672,23 +687,29 @@ def main():
             set_theme(t_page, 'light')
             snap(t_page, '17_projector_group_masked_light.png', 'จอฉายผลงานกลุ่ม G01 พร้อมแถบปิดบังชื่อสมาชิกบนหัวกระดาษ (โหมดสว่าง พื้นขาว)')
             t_page.locator('[data-action="goTeacher"]').click()
-            t_page.locator('[data-next-phase="B_PRACTICE"]').wait_for()
+            t_page.locator('.subtab[data-teacher-tab="outcomes"]').click()
 
             # ------------------------------------------------------------------
             # 6. B_PRACTICE -> POST_OPEN -> ALL 30 STUDENTS POSTCHECK + EXIT -> PAIRED OUTCOMES -> ARCHIVE
             # ------------------------------------------------------------------
             print('Step 6: B_PRACTICE -> POST_OPEN -> All 30 students Postcheck + Exit Ticket...', flush=True)
-            t_page.locator('[data-next-phase="B_PRACTICE"]').click()
-            t_page.locator('[data-next-phase="POST_OPEN"]').wait_for()
-            t_page.locator('[data-next-phase="POST_OPEN"]').click()
-            t_page.locator('#confirmPhaseBtn').click()
-            t_page.locator('[data-next-phase="POST_CLOSED"]').wait_for()
-
+            t_page.locator('[data-action="openWrenchProjector"]').click()
+            t_page.locator('[data-action="toggleWrenchReveal"]').wait_for()
+            t_page.locator('[data-action="toggleWrenchReveal"]').click()
+            t_page.wait_for_function('() => projection.session.projectorWrenchReveal')
+            snap(t_page, '17b_projector_wrench.png', 'ประแจ และคำชี้แจงใบงาน B 5 นาที')
+            t_page.locator('[data-action="goTeacher"]').click()
+            t_page.locator('#activity3Control').wait_for()
             s_page.locator('[data-action="goRoom"]').first.click()
             s_page.locator('[data-open-menu="post"].open').wait_for()
             s_page.locator('[data-open-menu="post"]').click()
             s_page.locator('[data-action="confirmPostIdentity"]').wait_for()
             s_page.locator('[data-action="confirmPostIdentity"]').click()
+            s_page.locator('.stage').wait_for()
+            assert s_page.evaluate('studentSnap.postQuiz') is None
+            snap(s_page, '17c_student_waiting_post.png', 'ยืนยันตัวตนรอครูเปิด Postcheck')
+            switch_phase('POST_OPEN')
+            snap(t_page, '17d_teacher_post_open.png', 'ครูเปิดรับ Postcheck รวม Exit Ticket 5 นาที', full_page=False)
             s_page.locator('#postQuizForm').wait_for()
             s1_post_quiz = s_page.evaluate('studentSnap.postQuiz')
             s1_pans, s1_sa, s1_ns = choose_post_answers(s1_post_quiz, 1)
@@ -717,9 +738,7 @@ def main():
                 if seat % 10 == 0:
                     print(f'  Postcheck submitted: {seat}/30...', flush=True)
 
-            t_page.locator('[data-next-phase="POST_CLOSED"]').click()
-            t_page.locator('#confirmPhaseBtn').click()
-            t_page.locator('[data-next-phase="ARCHIVED"]').wait_for()
+            switch_phase('POST_CLOSED')
 
             api.call('v2_recordIntervention', {
                 'sessionId': session_id,
@@ -748,9 +767,9 @@ def main():
                 if pii in anon_str:
                     bugs.append(f'CRITICAL PII LEAK in Anonymized Export: {pii}')
 
-            t_page.locator('[data-next-phase="ARCHIVED"]').click()
-            t_page.locator('#confirmPhaseBtn').click()
-            t_page.locator('.teacher-topbar-card.archived-banner').wait_for(timeout=60000)
+            t_page.locator('#saveArchivePanel [data-jump-phase="ARCHIVED"]').click()
+            t_page.locator('#confirmJumpArchiveBtn').click()
+            t_page.locator('.teacher-session-bar .pill.archived').wait_for()
             picker_opt = t_page.locator('#sessionPicker option:checked').inner_text()
             if '★ ACTIVE' in picker_opt:
                 bugs.append(f'Archived session dropdown still shows ★ ACTIVE: {picker_opt}')

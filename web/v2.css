@@ -1982,6 +1982,15 @@ body.ws-fs-open .toast { bottom: 18px; top: auto; z-index: 120; }
   gap: 12px;
   flex-wrap: wrap;
 }
+.lesson-duration { white-space: nowrap; }
+.teaching-cue {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--border-accent);
+  color: var(--ink);
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
 .activity-stage-btns {
   display: flex;
   gap: 9px;

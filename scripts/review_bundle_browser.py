@@ -7,7 +7,7 @@ import json
 import subprocess
 import sys
 import urllib.request
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / '.private/render-review'
@@ -100,8 +100,11 @@ def main():
             t_page.locator('.page-heading [data-action="openCreateSession"]').click()
             t_page.locator('#csSubmitBtn').wait_for()
             assert t_page.locator('#csPreviewDiagram svg').is_visible()
+            assert 'Precheck + Predict รวม 4 นาที' in t_page.locator('#createSessionForm').inner_text()
+            assert 'Postcheck + Exit Ticket รวม 5 นาที' in t_page.locator('#createSessionForm').inner_text()
             t_page.locator('#csSubmitBtn').click()
             t_page.locator('#activity1Control').wait_for()
+            assert t_page.evaluate('[dashboard.session.preDurationMs, dashboard.session.postDurationMs]') == [240000, 300000]
             assert t_page.locator('.activity-tab').count() == 3, 'Expected 3 clean Activity tabs for Teacher'
             assert t_page.locator('.teacher-timer-box, [data-clock], #teacherGuidelineStrip').count() == 0, 'Timers & 12-step strip must be removed'
             t_page.wait_for_timeout(200)
@@ -136,7 +139,7 @@ def main():
             check_no_overflow(s_page, 'student-menus-390')
             s_page.screenshot(path=str(ARTIFACTS / 'v2-student-menus-390.png'), full_page=True)
 
-            # 3. Student checks in DURING PREP (waiting room before 3-min timer starts!), then teacher opens PRE_OPEN
+            # 3. Student checks in during PREP before the teacher starts the external clock.
             s_page.locator('[data-open-menu="pre"]').click()
             s_page.locator('#studentIdInput').fill('00101')
             s_page.locator('#lookupBtn').click()
@@ -146,13 +149,17 @@ def main():
             s_page.locator('#editFirst').fill('สมชายแก้ไข')
             s_page.locator('#confirmIdBtn').click()
             assert 'เช็กชื่อเรียบร้อยแล้ว' in s_page.locator('.stage').inner_text()
+            assert 'รวม 4 นาที' in s_page.locator('.stage').inner_text()
 
             t_page.locator('#activity1Control [data-jump-phase="PRE_OPEN"]').click()
             t_page.locator('#activity1Control [data-jump-phase="PRE_OPEN"].primary').wait_for()
+            assert 'นาทีที่ 3–7' in t_page.locator('.teaching-cue').inner_text()
+            assert t_page.evaluate('dashboard.session.phaseDeadline') is None
 
             # 4. Waiting student refreshes (or auto-polls) straight into Precheck + Predict without re-login!
             s_page.locator('[data-action="refresh"]').click()
             s_page.locator('#preQuizForm').wait_for()
+            expect(s_page.locator('.quiz-sticky .pill')).to_have_text('4 ข้อ รวม 4 นาที')
             assert s_page.locator('.timer, [data-clock]').count() == 0, 'Student Precheck must not show countdown timer'
             assert s_page.locator('.predict-svg-wrap svg').is_visible()
             # Ensure NO answer key text leaked into bundle HTML, student DOM, or student network snapshot!
@@ -215,11 +222,13 @@ def main():
             t_page.locator('[data-action="goTeacher"]').click()
             t_page.locator('#activity1Control').wait_for()
 
-            # 6. Teacher clicks Tab 2 -> opens GROUP_UPLOAD in 1 click (students can BOTH register AND upload in one step!)
+            # 6. Register first. Uploads open only after the teacher starts the photo activity.
             t_page.locator('.subtab[data-teacher-tab="groups"]').click()
             t_page.locator('#activity2Control').wait_for()
-            t_page.locator('#activity2Control [data-jump-phase="GROUP_UPLOAD"]').click()
-            t_page.locator('#activity2Control [data-jump-phase="GROUP_UPLOAD"].primary').wait_for()
+            for phase, minutes in [('GROUP_REGISTER', 18), ('GROUP_UPLOAD', 2), ('PEER_REVIEW', 4)]:
+                assert f'{minutes} นาที' in t_page.locator(f'#activity2Control [data-jump-phase="{phase}"]').inner_text()
+            t_page.locator('#activity2Control [data-jump-phase="GROUP_REGISTER"]').click()
+            t_page.locator('#activity2Control [data-jump-phase="GROUP_REGISTER"].primary').wait_for()
 
             s_page.locator('[data-action="refresh"]').click()
             s_page.wait_for_timeout(200)
@@ -231,6 +240,11 @@ def main():
             s_page.wait_for_timeout(250)
             assert 'สมหญิง' in s_page.locator('.member-chip-list').inner_text()
             s_page.locator('[data-action="saveGroupRegister"]').click()
+            s_page.locator('.inline-notice:has-text("ลงทะเบียนกลุ่ม G01 แล้ว")').wait_for()
+            assert s_page.locator('input[data-upload-page]').count() == 0
+            t_page.locator('#activity2Control [data-jump-phase="GROUP_UPLOAD"]').click()
+            t_page.locator('#activity2Control [data-jump-phase="GROUP_UPLOAD"].primary').wait_for()
+            s_page.locator('[data-action="refresh"]').click()
             s_page.locator('input[data-upload-page="1"]').wait_for(state='attached')
 
             # Register & upload G02 via backend API so G01 has a real peer work to review!
@@ -246,7 +260,7 @@ def main():
                 post_json(base_url + 'rpc/apiUpload', {'action': 'v2_uploadGroupPage', 'data': {'sessionId': sess_id, 'studentId': '00104', 'claimToken': c2['claimToken'], 'page': pg, 'mimeType': 'image/png', 'base64Data': png_b64, 'uploadKey': f'g2-p{pg}-0001'}})
             post_json(base_url + 'rpc/api', {'action': 'v2_finalizeGroup', 'data': {'sessionId': sess_id, 'studentId': '00104', 'claimToken': c2['claimToken']}})
 
-            # Student G01 uploads Page 1 & Page 2 immediately (no phase switch needed!) via REAL browser file input + canvas compressor!
+            # Student G01 uploads both pages via browser file input and canvas compression.
             s_page.locator('input[data-upload-page="1"]').set_input_files(str(img1))
             s_page.wait_for_timeout(450)
             # Test 90-degree rotation BEFORE finalize (swaps 120x80 landscape -> 80x120 portrait!)
@@ -335,6 +349,7 @@ def main():
 
             t_page.locator('#activity2Control [data-jump-phase="GROUP_DISCUSS"]').click()
             t_page.locator('#activity2Control [data-jump-phase="GROUP_DISCUSS"].primary').wait_for()
+            assert 'ไม่จับเวลา' in t_page.locator('.teaching-cue').inner_text()
 
             # Teacher refreshes 8-Team Live Aura Board (.aura-leader & bright yellow stars on G02!) & Modal Zoom + Fullscreen 2-Page Split!
             t_page.locator('#activity2Control [data-action="refreshBoard"]').click()
@@ -402,20 +417,31 @@ def main():
             t_page.locator('#activity3Control').wait_for()
             t_page.locator('[data-action="openWrenchProjector"]').click()
             t_page.locator('[data-action="toggleWrenchReveal"]').wait_for()
+            assert 'ใบงาน B · 5 นาที' in t_page.locator('.projection').inner_text()
             t_page.locator('[data-action="toggleWrenchReveal"]').click()
             t_page.wait_for_timeout(200)
             assert t_page.locator('.huge-time, [data-clock], [data-timer-action]').count() == 0, 'Projector must not display countdown timers'
             t_page.screenshot(path=str(ARTIFACTS / 'v2-projector-wrench-1440.png'), full_page=True)
             t_page.locator('[data-action="goTeacher"]').click()
             t_page.locator('#activity3Control').wait_for()
-            t_page.locator('#activity3Control [data-jump-phase="POST_OPEN"]').click()
-            t_page.locator('#activity3Control [data-jump-phase="POST_OPEN"].primary').wait_for()
+            assert '48–53' in t_page.locator('.teaching-cue').inner_text()
 
             s_page.locator('[data-action="goRoom"]').first.click()
+            s_page.locator('[data-open-menu="post"].open').wait_for()
+            assert 'ส่งคาบหน้า' in s_page.locator('#app').inner_text()
             s_page.locator('[data-open-menu="post"]').click()
             s_page.locator('[data-action="confirmPostIdentity"]').wait_for()
             s_page.locator('[data-action="confirmPostIdentity"]').click()
+            assert 'รวม 5 นาที' in s_page.locator('.stage').inner_text()
+            assert s_page.evaluate('studentSnap.postQuiz') is None
+            assert s_page.locator('#postQuizForm').count() == 0
+            t_page.locator('#activity3Control [data-jump-phase="POST_OPEN"]').click()
+            t_page.locator('#activity3Control [data-jump-phase="POST_OPEN"].primary').wait_for()
+            assert 'นาทีที่ 53–58' in t_page.locator('.teaching-cue').inner_text()
+            assert t_page.evaluate('dashboard.session.phaseDeadline') is None
+            # Polling delivers the questions without a second login.
             s_page.locator('#postQuizForm').wait_for()
+            expect(s_page.locator('.quiz-sticky .pill')).to_have_text('6 ข้อ รวม 5 นาที')
             assert s_page.locator('.timer, [data-clock]').count() == 0, 'Student Postcheck must not show countdown timer'
             for qid in ['POST-1', 'POST-2', 'POST-3', 'POST-4']:
                 s_page.locator(f'input[name="{qid}"]').first.check()

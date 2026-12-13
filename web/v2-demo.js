@@ -137,11 +137,11 @@ function demoWorksheetSvgDataUrl(groupCode, pageNo) {
         '4. ผลการทดลองจริงด้วยไม้เมตร: แขวนตุ้ม 50 g ที่ 67.5 cm แล้วคานสมดุล'
       ]
     : [
-        '5. เปรียบเทียบผลทดลองกับทฤษฎี: ต่างกัน 0.5 cm จากความคลาดเคลื่อนการอ่านสเกล',
-        '   และจุดศูนย์กลางมวลไม้เมตรจริงอาจเยื้องจาก 50.0 cm เล็กน้อย',
-        '6. ข้อสรุปของกลุ่ม: เมื่อจุดหมุนไม่อยู่ที่ COM ต้องคิดโมเมนต์จากน้ำหนักไม้เมตรด้วย',
-        '   โดย ΣM ทวนเข็ม (จากตุ้ม 100 g) = ΣM ตามเข็ม (จากไม้เมตร + ตุ้ม 50 g)',
-        '7. พื้นที่แก้ไขหลังรับข้อเสนอแนะเพื่อน (ใช้ปากกาต่างสี ไม่ลบคำตอบเดิม)'
+        '4. ผลต่าง 0.5 cm อาจเกิดจากการอ่านสเกลหรือจุดศูนย์กลางมวลคลาดเคลื่อน',
+        '   น้ำหนักไม้เมตรอยู่ทางขวาของจุดหมุน จึงเกิดโมเมนต์ตามเข็มนาฬิกา',
+        '5. อีกวิธีหนึ่งคือเลื่อนตุ้ม 100 g ไปที่ 22 cm และตุ้ม 50 g ไปที่ 63 cm',
+        '   ตรวจสอบสมดุลได้จาก 100(45 − 22) = 280(50 − 45) + 50(63 − 45)',
+        'แก้ไขหลังรับข้อเสนอแนะเพื่อนด้วยปากกาต่างสีโดยไม่ลบคำตอบเดิม'
       ];
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420">
     <rect x="0" y="0" width="640" height="420" fill="#ffffff"/>
@@ -343,7 +343,7 @@ function renderDemoMenu(d) {
           <span class="pill ${prog.s1 ? 'done' : 'open'}">${prog.s1 ? 'ส่งแล้ว · ดูผลได้' : 'ขั้นที่ 1 · เปิดทดลอง'}</span>
         </div>
         <h2>1. Precheck + Predict</h2>
-        <p>ยืนยันรหัส 5 หลัก ทำข้อสอบความรู้เดิม 3 ข้อ + คาดการณ์คานข้อ 4 พร้อมแผนภาพ SVG ส่งแล้วดูผลสอบและแบบจำลองคานได้ทันที</p>
+        <p>ก่อนเรียน 3 ข้อและทายข้อ 4 พร้อมเหตุผล ในคาบใช้เวลารวม ${mlLessonTime('PRE_OPEN')} โหมดทดลองดูผลและแบบจำลองได้ทันที</p>
         <span class="menu-cta">${prog.s1 ? 'ดูใบยืนยันและผลสอบจำลอง' : 'เริ่มทำ Precheck + Predict'} ${icon('arrow')}</span>
       </button>
 
@@ -353,7 +353,7 @@ function renderDemoMenu(d) {
           <span class="pill ${prog.s2 ? 'done' : 'open'}">${prog.s2 ? 'ครบทุกขั้นแล้ว' : 'ขั้นที่ 2 · เปิดทดลอง'}</span>
         </div>
         <h2>2. งานกลุ่ม (Mock ครบวงจร)</h2>
-        <p>ลงทะเบียนสมาชิกจำลอง แนบภาพใบงาน A 2 หน้า (เลือกภาพจริงหรือใช้ภาพตัวอย่าง) กดให้ดาว 1–3 ดาว + พิมพ์คอมเมนต์ประเมินเพื่อน และอ่านข้อเสนอแนะ</p>
+        <p>ในคาบลงทะเบียนและทำใบงาน A ${mlLessonTime('GROUP_REGISTER')} ส่งภาพ 2 หน้า ${mlLessonTime('GROUP_UPLOAD')} ประเมินเพื่อนและโหวตดาว ${mlLessonTime('PEER_REVIEW')}</p>
         <span class="menu-cta">${prog.s2 ? 'ดูหลักฐานงานกลุ่มและการประเมิน' : 'เข้าทดลองงานกลุ่ม'} ${icon('arrow')}</span>
       </button>
 
@@ -363,13 +363,13 @@ function renderDemoMenu(d) {
           <span class="pill ${prog.s3 ? 'done' : 'open'}">${prog.s3 ? 'ส่งแล้ว · ดูผลรวมได้' : 'ขั้นที่ 3 · เปิดทดลอง'}</span>
         </div>
         <h2>3. Postcheck + Exit Ticket</h2>
-        <p>จำลองหลังฝึกใบงาน B กระดาษ ยืนยันตัวตนอีกครั้ง ทำ 4 ข้อสั้น + ประเมินตนเอง 1 ข้อ + สะท้อนผล 1 ข้อ แล้วดูตารางเปรียบเทียบก่อน–หลัง</p>
+        <p>หลังเรียน 4 ข้อและสะท้อนการเรียนรู้ 2 ข้อ ในคาบใช้เวลารวม ${mlLessonTime('POST_OPEN')} ส่งแล้วดูตารางเปรียบเทียบก่อน–หลัง</p>
         <span class="menu-cta">${prog.s3 ? 'ดูผลสอบและเปรียบเทียบก่อน–หลัง' : 'เริ่มทำ Postcheck + Exit Ticket'} ${icon('arrow')}</span>
       </button>
     </div>
 
     <div class="inline-notice" style="margin-top:18px;font-size:13px">
-      <strong>หมายเหตุระหว่างเมนู 2 และเมนู 3 (ใบงาน B กระดาษ):</strong> ในคาบเรียนจริงจะมีช่วงพักออนไลน์ให้นักเรียนฝึกทำ <strong>ใบงาน B บนกระดาษโดยปรึกษาเพื่อนได้</strong> (ไม่มีเมนู B ออนไลน์) จากนั้นจึงเปิดเมนู 3 เพื่อประเมินความเข้าใจรายบุคคลด้วยตนเอง
+      <strong>ใบงาน B บนกระดาษ · ${mlLessonTime('B_PRACTICE')}</strong> เริ่มข้อ 1 ด้วยเลขที่ของตนเอง ปรึกษาเพื่อนได้ ทำให้ครบ 3 ข้อแล้วส่งคาบหน้า ครูจับเวลาด้วยนาฬิกาแยกทุกกิจกรรม
     </div>
 
     ${(prog.s1 || prog.s2 || prog.s3) ? `
@@ -498,7 +498,7 @@ function renderDemoPre(d) {
           <h2>Precheck + Predict (4 ข้อชุดเดียว · DEMO)</h2>
           <p>${esc(id.displayFirst)} ${esc(id.displayLast)} · เลขที่ ${id.displayNo} · <span id="demoPreProg">Precheck ${answered}/3 ข้อ</span></p>
         </div>
-        <div style="text-align:right"><span class="pill open">โหมดทดลอง · 4 ข้อ</span></div>
+        <div style="text-align:right"><span class="pill open">4 ข้อ รวม ${mlLessonTime('PRE_OPEN')}</span></div>
       </div>
 
       <form id="demoPreForm">
@@ -714,7 +714,7 @@ function renderDemoPost(d) {
       <div class="card-box">
         <button class="button" data-demo-nav="menu" style="margin-bottom:14px">${icon('back')} กลับหน้าเมนูทดสอบ</button>
         <h1>ยืนยันข้อมูลก่อนทำ Postcheck + Exit Ticket (จำลอง)</h1>
-        <p>จำลองขั้นตอนหลังนักเรียนส่งใบงาน B กระดาษ แล้วเปิดมือถือมายืนยันตัวตนอีกครั้งเพื่อทำ Postcheck ด้วยตนเอง</p>
+        <p>หลังฝึกใบงาน B ให้ยืนยันตัวตนอีกครั้งเพื่อทำ Postcheck ด้วยตนเอง</p>
         <div class="id-summary-box">
           <div class="id-summary-row"><span>รหัสนักเรียน</span><strong>${esc(id.studentId)}</strong></div>
           <div class="id-summary-row"><span>ชื่อ–นามสกุล</span><strong>${esc(id.displayFirst)} ${esc(id.displayLast)}</strong></div>
@@ -736,7 +736,7 @@ function renderDemoPost(d) {
           <h2>Postcheck + Exit Ticket (ทำด้วยตนเอง · DEMO)</h2>
           <p>${esc(id.displayFirst)} ${esc(id.displayLast)} · เลขที่ ${id.displayNo} · <span id="demoPostProg">ตอบแล้ว ${ansCount}/4 ข้อ</span></p>
         </div>
-        <div style="text-align:right"><span class="pill open">โหมดทดลอง · 6 ข้อ</span></div>
+        <div style="text-align:right"><span class="pill open">6 ข้อ รวม ${mlLessonTime('POST_OPEN')}</span></div>
       </div>
 
       <form id="demoPostForm">

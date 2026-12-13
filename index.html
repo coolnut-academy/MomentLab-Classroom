@@ -2041,6 +2041,15 @@ body.ws-fs-open .toast { bottom: 18px; top: auto; z-index: 120; }
   gap: 12px;
   flex-wrap: wrap;
 }
+.lesson-duration { white-space: nowrap; }
+.teaching-cue {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--border-accent);
+  color: var(--ink);
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
 .activity-stage-btns {
   display: flex;
   gap: 9px;
@@ -2547,22 +2556,27 @@ const ML_CLASSROOMS_UI = [
   { classroom: 'ม.4/5', rosterSize: 39, defaultGroups: 10 }
 ];
 
-const ML_ACTIVITY_TIMER_DEFAULTS_MS = {
-  GROUP_REGISTER: 1080000,
-  GROUP_UPLOAD: 120000,
-  PEER_REVIEW: 240000,
-  B_PRACTICE: 180000
+// Planned minutes for the teacher's external clock. Neither quiz is split into timed sections.
+const ML_LESSON_MINUTES = {
+  PRE_OPEN: 4,
+  GROUP_REGISTER: 18,
+  GROUP_UPLOAD: 2,
+  PEER_REVIEW: 4,
+  B_PRACTICE: 5,
+  POST_OPEN: 5
 };
 
-const ML_SOFT_TIMED_PHASES = ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'B_PRACTICE'];
+function mlLessonTime(phase) {
+  return `<span class="lesson-duration">${ML_LESSON_MINUTES[phase]} นาที</span>`;
+}
 
 const ML_PHASE_META = {
   PREP: { label: 'เตรียมพร้อมเปิดรอบ · นักเรียนเช็กชื่อรอ', short: 'เตรียมรอบ', tab: 'overview' },
   PRE_OPEN: { label: 'กิจกรรมที่ 1 · เปิดรับ Precheck + คาดการณ์ข้อ 4', short: 'กิจกรรม 1: เปิดรับ', tab: 'overview' },
   PRE_CLOSED: { label: 'กิจกรรมที่ 1 · ปิดรับแล้ว · ดูแนวคิด & ผลทายข้อ 4', short: 'กิจกรรม 1: ปิดรับ', tab: 'overview' },
   DEMO: { label: 'กิจกรรมที่ 1 · สาธิตแบบจำลองคาน & ไม้เมตรจริง', short: 'สาธิตข้อ 4', tab: 'overview' },
-  GROUP_REGISTER: { label: 'กิจกรรมที่ 2 · ลงทะเบียนกลุ่ม (ใบงาน A)', short: 'กิจกรรม 2: ลงกลุ่ม', tab: 'groups' },
-  GROUP_UPLOAD: { label: 'กิจกรรมที่ 2 · เปิดลงทะเบียน & อัปโหลดใบงาน A', short: 'กิจกรรม 2: อัปโหลด A', tab: 'groups' },
+  GROUP_REGISTER: { label: 'กิจกรรมที่ 2 · ลงทะเบียนกลุ่มและทำใบงาน A', short: 'กิจกรรม 2: ลงกลุ่ม', tab: 'groups' },
+  GROUP_UPLOAD: { label: 'กิจกรรมที่ 2 · ส่งภาพใบงาน A ทั้ง 2 หน้า', short: 'กิจกรรม 2: อัปโหลด A', tab: 'groups' },
   PEER_REVIEW: { label: 'กิจกรรมที่ 2 · เปิดประเมินเพื่อน & โหวตดาว (1–3 ดาว)', short: 'กิจกรรม 2: โหวตดาว', tab: 'groups' },
   GROUP_DISCUSS: { label: 'กิจกรรมที่ 2 · ปิดโหวต · พรีเซนต์ & อ่านคอมเมนต์', short: 'กิจกรรม 2: พรีเซนต์', tab: 'groups' },
   B_PRACTICE: { label: 'ช่วงเชื่อมโยง · ประแจ & ใบงาน B รายบุคคล', short: 'ประแจ/ใบงาน B', tab: 'outcomes' },
@@ -2571,215 +2585,19 @@ const ML_PHASE_META = {
   ARCHIVED: { label: 'ปิดรอบและเก็บผลงานถาวรแล้ว (อ่านอย่างเดียว)', short: 'เก็บถาวรแล้ว', tab: 'outcomes' }
 };
 
-/** Ordered 60-minute classroom guideline milestones for Teacher Dashboard live tracker. */
-const ML_GUIDELINE_TIMELINE = [
-  { phase: 'PREP', num: 1, title: 'เปิดคาบ & เช็กชื่อ', group: 'ช่วงที่ 1–2', time: '0–5 น.' },
-  { phase: 'PRE_OPEN', num: 2, title: 'Precheck + ทาย', group: 'กิจกรรมที่ 1', time: '3 น.' },
-  { phase: 'PRE_CLOSED', num: 3, title: 'ปิดรับ & ดูแนวคิด', group: 'ช่วงที่ 3.1', time: '2 น.' },
-  { phase: 'DEMO', num: 4, title: 'สาธิตคาน & ไม้จริง', group: 'ช่วงที่ 3.2', time: '6 น.' },
-  { phase: 'GROUP_REGISTER', num: 5, title: 'ใบงาน A & ลงกลุ่ม', group: 'กิจกรรมที่ 2.1', time: '18 น.' },
-  { phase: 'GROUP_UPLOAD', num: 6, title: 'ส่งภาพงาน 8 ทีม', group: 'กิจกรรมที่ 2.2', time: '2 น.' },
-  { phase: 'PEER_REVIEW', num: 7, title: 'โหวตดาว 8 ทีม', group: 'กิจกรรมที่ 2.3', time: '4 น.' },
-  { phase: 'GROUP_DISCUSS', num: 8, title: 'พรีเซนต์ & แก้ A', group: 'ช่วงที่ 5', time: '7 น.' },
-  { phase: 'B_PRACTICE', num: 9, title: 'ประแจ & ใบงาน B', group: 'ช่วงที่ 6', time: '6 น.' },
-  { phase: 'POST_OPEN', num: 10, title: 'Postcheck + Exit', group: 'กิจกรรมที่ 3', time: '5 น.' },
-  { phase: 'POST_CLOSED', num: 11, title: 'สรุปปิดคาบ', group: 'ช่วงที่ 8', time: '2 น.' },
-  { phase: 'ARCHIVED', num: 12, title: 'เก็บถาวร', group: 'จบคาบ', time: 'ส่งออก' }
-];
-
-/** 60-minute Teaching Copilot Runbook — tells the teacher exact screen, projector view & step-by-step cue at every phase. */
-const ML_TEACHING_GUIDE = {
-  PREP: {
-    stage: 'ช่วงที่ 1–2 · ขั้นที่ 1/12',
-    title: 'เปิดคาบ (คุยประตู) + ให้นักเรียนเช็กชื่อ 5 หลักรอไว้ก่อน',
-    timing: 'ไม่จับเวลา · รอพร้อมแล้วค่อยกดเริ่ม 3 น.',
-    tab: 'overview',
-    tabLabel: 'ภาพรวม & Precheck',
-    studentMenu: 'เมนูที่ 1: Precheck + Predict (เช็กชื่อรอ)',
-    projectorMode: 'STATUS',
-    projectorBtn: 'เปิดจอฉายหน้าห้อง (รอเช็กชื่อ)',
-    steps: [
-      'คุยเปิดคาบเรื่องผลักประตู แล้วให้นักเรียนกดเมนูที่ 1 พิมพ์รหัส 5 หลักเช็กชื่อรอไว้',
-      'ดูยอด “ยืนยันตัวตนแล้ว” จนครบห้อง',
-      'กดปุ่มสีเขียว “เริ่มจับเวลา Precheck + Predict (3 นาที)” เพื่อเปิดข้อสอบพร้อมกัน'
-    ],
-    cue: 'คุยเรื่องผลักประตูเสร็จแล้ว ให้เด็กเข้าห้องแล้วกดเมนูที่ 1 พิมพ์รหัส 5 หลักเช็กชื่อรอไว้ พอเห็นยอด “ยืนยันตัวตนแล้ว” ครบห้องค่อยกดปุ่มเริ่มจับเวลา Precheck 3 นาที'
-  },
-  PRE_OPEN: {
-    stage: 'ช่วงที่ 2 · กิจกรรมที่ 1 (ขั้นที่ 2/12)',
-    title: 'ทำก่อนเรียน 3 ข้อ + ทายข้อ 4 บนเว็บ',
-    timing: 'จับเวลา 3 นาที (หมดเวลาค้างไว้ · ครูเป็นผู้กดปิด)',
-    tab: 'overview',
-    tabLabel: 'ภาพรวม & Precheck',
-    studentMenu: 'เมนูที่ 1: Precheck + Predict',
-    projectorMode: 'STATUS',
-    projectorBtn: 'ฉายนาฬิกา & ยอดส่ง (ขยายเต็มจอได้)',
-    steps: [
-      'กด “ฉายนาฬิกา & ยอดส่ง” หรือ “ขยายนาฬิกาเต็มจอ” เพื่อกระตุ้นนักเรียนทั้งห้อง',
-      'เตือนตอนเหลือ 30 วิ (ถ้าหมดเวลานาฬิกาจะหยุดค้าง 00:00 ให้เด็กยังกดส่งทัน)',
-      'เห็นยอดส่งครบแล้วกดปุ่ม “ปิดรับ Precheck + Predict” ด้วยตนเอง'
-    ],
-    cue: 'ดูยอดส่งสดด้านบน · เตือนตอนเหลือ 30 วิ “ตอนนี้ส่งมาแล้ว ... คน ใครพิมพ์เหตุผลข้อ 4 เสร็จแล้วกดส่งได้เลย” · ถ้าเน็ตช้ากด +1 นาที หรือปล่อยค้าง 00:00 จนกว่าครูกดปิดเอง'
-  },
-  PRE_CLOSED: {
-    stage: 'ช่วงที่ 3 (ขั้นที่ 3/12)',
-    title: 'ปิดรับแล้ว · ดูแนวคิดที่เด็กยังงง (ไม่โชว์ชื่อ)',
-    timing: 'ไม่จับเวลา (คุยสบาย ๆ)',
-    tab: 'overview',
-    tabLabel: 'ภาพรวม & Precheck',
-    studentMenu: 'คว่ำมือถือ · มองจอใหญ่หน้าห้อง',
-    projectorMode: 'PRE_DIST',
-    projectorBtn: 'ฉายภาพรวม Precheck (ไม่โชว์ชื่อ)',
-    steps: [
-      'กด “ฉายภาพรวม Precheck” ชี้จุดที่ห้องยังสับสนเรื่องระยะจากจุดหมุน (ไม่โชว์ชื่อ)',
-      'ไม่ต้องเฉลยละเอียดทั้งหมด เก็บแรงไปเฉลยต่อในแบบจำลองคาน',
-      'กดปุ่มเขียว “เข้าช่วงสาธิตแบบจำลองคาน & ไม้เมตรจริง”'
-    ],
-    cue: 'ชี้ให้ดูว่าข้อ 1–2 บางคนยังเอาเลขบนสเกลมาตอบตรง ๆ แทนระยะจากจุดหมุน จากนั้นกดเข้าช่วงสาธิตแบบจำลองคาน'
-  },
-  DEMO: {
-    stage: 'ช่วงที่ 3 (ขั้นที่ 4/12)',
-    title: 'ดูผลทายข้อ 4 + เล่นแบบจำลองคาน + ลองไม้เมตรจริง',
-    timing: 'ไม่จับเวลา (สาธิตตามจังหวะเด็ก)',
-    tab: 'overview',
-    tabLabel: 'ภาพรวม & Precheck',
-    studentMenu: 'พักมือถือ · ร่วมสาธิตหน้าห้อง',
-    projectorMode: 'PREDICT',
-    projectorBtn: 'ฉายโจทย์ข้อ 4 + แบบจำลองคาน',
-    steps: [
-      'กด “ฉายโจทย์ข้อ 4 + แบบจำลองคาน” เปิดฮิสโทแกรมที่เด็กทายแล้วกดเฉลยทีละขั้น 1–4',
-      'กดปุ่ม “ลองวาง 65 ซม. (เอียง)” เทียบกับ “70 ซม. (สมดุล)” แล้วให้ตัวแทน 2 คนลองไม้เมตรจริง',
-      'โยนคำถามจุดหมุน 45 ซม. แล้วกดปุ่มเขียวเข้า “ช่วง 4.1 ใบงาน A (18 นาที)”'
-    ],
-    cue: 'กดเฉลยทีละขั้น 1–4 แล้วลองกด “วาง 65 ซม. (เอียง)” เทียบกับ “วาง 70 ซม. (สมดุล)” → ให้ตัวแทน 2 คนลองวางไม้เมตรจริง → โยนคำถามถ้าเลื่อนจุดหมุนมา 45 ซม. น้ำหนักไม้เมตรจะดึงไหม?'
-  },
-  GROUP_REGISTER: {
-    stage: 'ช่วงที่ 4.1 · กิจกรรมที่ 2 (ขั้นที่ 5/12)',
-    title: 'แบ่ง 4 หน้าที่ + ทำใบงาน A ทดลองจริง + ลงทะเบียนกลุ่ม',
-    timing: 'จับเวลา 18 นาที (เตือน 5 น. / 1 น.)',
-    tab: 'groups',
-    tabLabel: 'งานกลุ่ม & ประเมินเพื่อน',
-    studentMenu: 'เมนูที่ 2: งานกลุ่ม (ตัวแทนลงทะเบียน)',
-    projectorMode: 'STATUS',
-    projectorBtn: 'ฉายนาฬิกา 18 น. & ยอดลงทะเบียนกลุ่ม',
-    steps: [
-      'ให้นักเรียนแบ่ง 4 หน้าที่ และตัวแทนกลุ่มกดเมนูที่ 2 ลงทะเบียนสมาชิกกลุ่ม (G01–G08)',
-      'ฉายนาฬิกา 18 น. (ขยายเต็มจอได้) เตือนเหลือ 5 นาทีให้เริ่มทดลองจริง+ข้อ 5',
-      'ทำใบงาน A เสร็จแล้วกดปุ่มเขียวเข้า “ช่วง 4.2 ถ่ายรูปส่งใบงาน A 2 หน้า (2 นาที)”'
-    ],
-    cue: 'ย้ำ 2 กติกา: จุดหมุน 44/45/46 ตามเศษเลขที่หาร 3 และเล็ง “เส้นขีดสีดำตรงกลางสัน” · เครื่องชั่ง 2 ฝั่ง (กลุ่ม 1–4 ซ้าย / 5–8 ขวา) · เตือนเหลือ 5 น. (เริ่มทดลองจริง+ข้อ 5) และ 1 น.'
-  },
-  GROUP_UPLOAD: {
-    stage: 'ช่วงที่ 4.2 · กิจกรรมที่ 2 (ขั้นที่ 6/12)',
-    title: 'ถ่ายภาพใบงาน A 2 หน้าส่งขึ้นเว็บ · ตรวจบอร์ดทั้ง 8 ทีม',
-    timing: 'จับเวลา 2 นาที',
-    tab: 'groups',
-    tabLabel: 'งานกลุ่ม & ประเมินเพื่อน',
-    studentMenu: 'เมนูที่ 2: งานกลุ่ม (แนบภาพหน้า 1–2)',
-    projectorMode: 'GROUP',
-    projectorBtn: 'ฉายบอร์ด 8 ทีมสดขึ้นจอ',
-    steps: [
-      'ดู “กระดานงานกลุ่มทั้ง 8 ทีม” ด้านล่าง กด “รีเฟรชยอด 8 ทีม” เพื่อเช็กว่าแต่ละทีมส่งครบหน้า 1–2 หรือยัง',
-      'กด “ฉายบอร์ด 8 ทีมสดขึ้นจอ” ให้ห้องเห็นพร้อมกัน (และกดดู 2 ใบงานเต็มจอของทีมใดก็ได้)',
-      'ส่งครบทุกทีมแล้วกดปุ่มเขียวเข้า “ช่วง 4.3 ประเมินเพื่อน + โหวตดาว (4 นาที)”'
-    ],
-    cue: 'ให้ตัวแทนกลุ่มถ่ายหน้า 1 และ 2 (หมุนภาพ 90° หรือลบถ่ายใหม่ได้ในเว็บ) ครูคอยกดรีเฟรชบอร์ด 8 ทีมเพื่อดูสถานะ ใครมือถือมีปัญหากด “ดู / แก้ไขภาพใบงาน” ช่วยถ่ายส่งแทนได้'
-  },
-  PEER_REVIEW: {
-    stage: 'ช่วงที่ 4.3 · กิจกรรมที่ 2 (ขั้นที่ 7/12)',
-    title: 'ประเมินเพื่อน 8 คู่ · ลุ้นดาวออร่าบนบอร์ด 8 ทีม',
-    timing: 'จับเวลา 4 นาที (1 กลุ่มโหวตได้ 1 ครั้ง · ห้ามซ้ำ)',
-    tab: 'groups',
-    tabLabel: 'งานกลุ่ม & ประเมินเพื่อน',
-    studentMenu: 'เมนูที่ 2: งานกลุ่ม (ดูงานเพื่อน + ให้ดาว)',
-    projectorMode: 'GROUP',
-    projectorBtn: 'ฉายบอร์ด 8 ทีม + ดาวออร่าสด',
-    steps: [
-      'กด “ฉายบอร์ด 8 ทีม + ดาวออร่าสด” และคอยกด “รีเฟรช” เพื่อดูจำนวนดาวแต่ละทีมแบบเรียลไทม์',
-      'กลุ่มที่ได้ดาวเยอะสุด ณ ตอนนั้นจะเปล่งแสงออร่าสีทอง 👑 โดยระบบล็อกห้ามกลุ่มใดกดดาวซ้ำอัตโนมัติ',
-      'ครบทุกคู่แล้วกดปุ่มเขียวเข้า “ช่วง 5 พรีเซนต์และแก้ปากกาต่างสี” (หรือกดแสดง 2 ใบงานเต็มจอได้เลย)'
-    ],
-    cue: 'ทำ 2 อย่างคู่กัน: ให้คะแนนจริง 12 คะแนนบนใบกระดาษ + โหวต 1–3 ดาวพร้อมเหตุผลในเว็บ (1 กลุ่มกดได้ 1 ครั้ง ระบบกันซ้ำให้แล้ว) · พอกลุ่มครบและรู้กลุ่มออร่าดาวสูงสุด กดเข้าช่วง 5 ได้เลย!'
-  },
-  GROUP_DISCUSS: {
-    stage: 'ช่วงที่ 5 · พรีเซนต์ & แก้ปากกาต่างสี (ขั้นที่ 8/12)',
-    title: 'เปิด 2 ใบงานเต็มจอให้กลุ่มออร่าพรีเซนต์ + แก้ปากกาต่างสี',
-    timing: 'ไม่จับเวลา! (ให้เด็กเล่าสบาย ๆ)',
-    tab: 'groups',
-    tabLabel: 'งานกลุ่ม & ประเมินเพื่อน',
-    studentMenu: 'เมนูที่ 2: งานกลุ่ม (อ่านคอมเมนต์เพื่อน)',
-    projectorMode: 'GROUP',
-    projectorBtn: 'ฉายบอร์ด 8 ทีม & เปิด 2 ใบงานเต็มจอ',
-    steps: [
-      'กดปุ่ม “แสดง 2 ใบงานเต็มจอ (ซ้าย–ขวา)” บนการ์ดกลุ่มดาวสูงสุด 👑 ครูคุมหน้าจอแทนเด็กจะได้ไม่เสียเวลา',
-      'แตะที่ใบงานหน้า 1 หรือหน้า 2 เพื่อ “ซูมขยาย” เฉพาะจุดที่เด็กกำลังอธิบาย แล้วสลับดูทีมอื่นจากแถบด้านบนได้ทันที',
-      'สรุป 3 ข้อหลัก + ให้เด็กแก้ใบงาน A ปากกาต่างสี แล้วกดปุ่มเขียวเข้า “ช่วง 6 ประแจ & ใบงาน B”'
-    ],
-    cue: 'เชิญกลุ่มออร่าดาวสูงสุดเล่าวิธีคิดและข้อ 5 แบบไม่กดดัน (ครูกดเปิด 2 ใบงานซ้าย–ขวาเต็มจอให้พร้อมซูม) → สรุป 3 ข้อหลัก → ให้ทุกกลุ่มอ่านคอมเมนต์เพื่อนแล้วแก้ใบงาน A ด้วยปากกาต่างสีโดยไม่ลบเดิม'
-  },
-  B_PRACTICE: {
-    stage: 'ช่วงที่ 6 · ประแจ & ใบงาน B (ขั้นที่ 9/12)',
-    title: 'ชวนคุยเรื่องประแจขันน็อต + ลองตั้งต้นใบงาน B ในคาบ',
-    timing: 'คุยประแจไม่จับเวลา · ลองใบงาน B จับเวลา 3 น.',
-    tab: 'outcomes',
-    tabLabel: 'Postcheck & เปรียบเทียบ',
-    studentMenu: 'พักมือถือ · ทำใบงาน B กระดาษ (ปรึกษาได้)',
-    projectorMode: 'STATUS',
-    projectorBtn: 'ฉายภาพประแจขันน็อต & นาฬิกา 3 น.',
-    steps: [
-      'กด “ฉายภาพประแจขันน็อต” คุยเปรียบเทียบ 10 ซม. (40 N) กับ 20 ซม. (? N) แล้วกดปุ่มเฉลย 20 N',
-      'แจกใบงาน B แล้วกด “เริ่มจับเวลา 3 นาที” ให้ลองตั้งต้นข้อ 1–2 ในคาบ',
-      'ครบ 3 นาทีกดปุ่มเขียวเปิด “ช่วง 7 Postcheck + Exit Ticket (5 นาที)”'
-    ],
-    cue: '1) ฉายภาพประแจ 10 ซม. (40 N) vs 20 ซม. (? N → 20 N) คุยสบาย ๆ ไม่จับเวลา → 2) แจกใบงาน B แล้วกด “เริ่มจับเวลา 3 น.” ให้ลองตั้งต้นข้อ 1–2 (ที่เหลือเอาไปทำต่อส่งคาบหน้าได้)'
-  },
-  POST_OPEN: {
-    stage: 'ช่วงที่ 7 · กิจกรรมที่ 3 (ขั้นที่ 10/12)',
-    title: 'สอบหลังเรียน 4 ข้อ + สะท้อนใจ 2 ข้อบนเว็บ',
-    timing: 'จับเวลา 5 นาที (หมดเวลาค้างไว้ · ครูเป็นผู้กดปิด)',
-    tab: 'outcomes',
-    tabLabel: 'Postcheck & เปรียบเทียบ',
-    studentMenu: 'เมนูที่ 3: Postcheck + Exit Ticket',
-    projectorMode: 'STATUS',
-    projectorBtn: 'ฉายนาฬิกา 5 น. & ยอดส่ง Postcheck',
-    steps: [
-      'ให้นักเรียนกดเมนูที่ 3 ยืนยันตัวตนแล้วทำเงียบ ๆ คนเดียว (ข้อ 1–4 คิดคะแนน, 5–6 สะท้อนใจ)',
-      'ฉายนาฬิกา 5 นาที (ขยายเต็มจอได้) เตือนเหลือ 1 นาทีให้พิมพ์ข้อ 6 สั้น ๆ แล้วกดส่ง',
-      'ส่งครบแล้วกดปุ่ม “ปิดรับ Postcheck + Exit Ticket” ด้วยตนเอง'
-    ],
-    cue: 'ให้นักเรียนกดเมนูที่ 3 ยืนยันตัวตนแล้วทำเงียบ ๆ คนเดียว (ข้อ 1–4 คิดคะแนน, ข้อ 5–6 ไม่คิดคะแนน) · เตือนตอนเหลือ 1 นาทีให้พิมพ์ข้อ 6 สั้น ๆ แล้วกดส่ง'
-  },
-  POST_CLOSED: {
-    stage: 'ช่วงที่ 8 · ปิดคาบ & ตรวจผล (ขั้นที่ 11/12)',
-    title: 'ถาม-ตอบปิดคาบ + นัดส่งใบงาน B คาบหน้า + ดูผลจับคู่',
-    timing: 'ไม่จับเวลา (ปิดคาบชิล ๆ ~2 น.)',
-    tab: 'outcomes',
-    tabLabel: 'Postcheck & เปรียบเทียบ',
-    studentMenu: 'เก็บมือถือ · ถาม-ตอบปิดคาบ',
-    projectorMode: null,
-    projectorBtn: '',
-    steps: [
-      'ถามปิดท้าย 2 ข้อเบา ๆ (โมเมนต์ขึ้นกับอะไร? / ใช้ทำอะไรในชีวิตประจำวัน?) และนัดส่งใบงาน B คาบหน้า',
-      'ตรวจตารางจับคู่พัฒนาการก่อน–หลัง (00/01/10/11) และ Exit-6 ด้านล่าง',
-      'เสร็จแล้วกด “ปิดรอบและเก็บถาวร (Archived)” เพื่อล็อกข้อมูลและส่งออก CSV'
-    ],
-    cue: 'ถามปิดท้าย 2 ข้อเบา ๆ (โมเมนต์ขึ้นกับอะไร? / ใช้ทำอะไรในชีวิตประจำวัน?) และนัดส่งใบงาน B คาบหน้า · ตรวจตารางพัฒนาการ 00/01/10/11 ด้านล่าง แล้วกดปิดรอบเก็บถาวร'
-  },
-  ARCHIVED: {
-    stage: 'จบคาบ · ขั้นที่ 12/12',
-    title: 'รอบนี้เก็บถาวรแล้ว (อ่านอย่างเดียว)',
-    timing: 'ส่งออกรายงาน CSV / JSON / Drive ได้',
-    tab: 'outcomes',
-    tabLabel: 'Postcheck & เปรียบเทียบ',
-    studentMenu: 'ปิดกิจกรรมแล้ว',
-    projectorMode: null,
-    projectorBtn: '',
-    steps: [
-      'ตรวจดูผลจับคู่ก่อน–หลังและข้อความสะท้อน Exit-6 ได้ตลอดเวลา',
-      'ไปที่แท็บ “ทะเบียน & ส่งออก” เพื่อดาวน์โหลดไฟล์ Raw และ Anonymized ส่งงานวิจัย/PLC'
-    ],
-    cue: 'ตรวจสอบตารางจับคู่ก่อน–หลังและข้อความสะท้อน Exit-6 หรือไปที่แท็บ “ทะเบียน & ส่งออก” เพื่อดาวน์โหลดไฟล์ Raw และ Anonymized'
-  }
+// Show just the current teaching cue alongside the manual controls.
+const ML_TEACHER_CUES = {
+  PREP: 'นาทีที่ 0–3 · คุยเรื่องผลักประตู ให้นักเรียนยืนยันรหัส 5 หลักที่เมนู 1 ก่อนเปิดรับพร้อมกัน',
+  PRE_OPEN: 'นาทีที่ 3–7 · เตือนให้เผื่อเวลาทายข้อ 4 พร้อมเหตุผล และเตือนอีกครั้งเมื่อเหลือ 30 วินาที',
+  PRE_CLOSED: 'ดูผลรวม 07:00–08:30 แล้วสาธิตคานและไม้เมตรจริงถึงนาทีที่ 15 โดยไม่ต้องจับเวลา',
+  DEMO: 'สาธิตคานและไม้เมตรจริง 08:30–15:00 แล้วชวนคิดเรื่องจุดหมุนเยื้องศูนย์',
+  GROUP_REGISTER: 'แบ่ง 4 หน้าที่ ลงทะเบียนและทำใบงาน A ถึงข้อ 5 เตือนเมื่อเหลือ 5 นาทีและ 1 นาที',
+  GROUP_UPLOAD: 'ให้ตัวแทนถ่ายหน้า 1 และ 2 ตรวจความชัดและกดยืนยันส่งทั้งสองหน้า',
+  PEER_REVIEW: 'ให้คะแนนบนกระดาษเต็ม 12 คะแนน ส่ง 1–3 ดาวพร้อมเหตุผลในเว็บ เตือนเมื่อเหลือ 1 นาที หยุดจับเวลาเมื่อทราบผล',
+  GROUP_DISCUSS: 'ไม่จับเวลา · เชิญกลุ่มดาวสูงสุดนำเสนอ แล้วให้ทุกกลุ่มอ่านข้อเสนอแนะและแก้ใบงาน A ด้วยปากกาต่างสี',
+  B_PRACTICE: 'คุยเรื่องประแจนาทีที่ 45–47 ชี้แจง 47–48 จับเวลาเฉพาะทำใบงาน B นาทีที่ 48–53 แล้วให้ยืนยันรหัสที่เมนู 3',
+  POST_OPEN: 'นาทีที่ 53–58 · ทำข้อ 1–4 และสะท้อนผลข้อ 5–6 ในช่วงเดียวกัน เตือนให้ตอบข้อ 6 เมื่อเหลือ 1 นาที',
+  POST_CLOSED: 'นาทีที่ 58–60 · ถามตอบปิดคาบโดยไม่จับเวลา นัดส่งใบงาน B ครบทั้ง 3 ข้อคาบหน้า'
 };
 
 const ML_ERRORS = {
@@ -2863,72 +2681,6 @@ function mlDraftKey(sessionId, studentId, kind) {
 
 function mlClaimKey(sessionId) {
   return `ml-v2-claim:${sessionId}`;
-}
-
-function mlFormatClock(deadlineMs, serverNowFn, fallbackMs, pausedRemainingMs = null) {
-  if (pausedRemainingMs !== null && pausedRemainingMs !== undefined) {
-    const pSec = Math.ceil(Math.max(0, Number(pausedRemainingMs)) / 1000);
-    return String(Math.floor(pSec / 60)).padStart(2, '0') + ':' + String(pSec % 60).padStart(2, '0');
-  }
-  if (!deadlineMs) {
-    const totalSec = Math.ceil((fallbackMs || 180000) / 1000);
-    return String(Math.floor(totalSec / 60)).padStart(2, '0') + ':' + String(totalSec % 60).padStart(2, '0');
-  }
-  const leftSec = Math.ceil(Math.max(0, deadlineMs - serverNowFn()) / 1000);
-  return String(Math.floor(leftSec / 60)).padStart(2, '0') + ':' + String(leftSec % 60).padStart(2, '0');
-}
-
-/** Compute live timer state (supports paused freeze, 00:00 hold without auto-close, color zones & progress %). */
-function mlTimerState(sess, serverNowFn) {
-  if (!sess) return { visible: false, running: false, paused: false, expired: false, remainingMs: 0, totalMs: 180000, pct: 0, zone: 'idle', statusText: '' };
-  const phase = sess.phase;
-  const defaultMs = phase === 'POST_OPEN'
-    ? (sess.postDurationMs || 300000)
-    : phase === 'PRE_OPEN'
-      ? (sess.preDurationMs || 180000)
-      : (ML_ACTIVITY_TIMER_DEFAULTS_MS[phase] || 180000);
-  const pausedMs = sess.timerPausedRemainingMs != null ? Math.max(0, Number(sess.timerPausedRemainingMs)) : null;
-  const dl = sess.phaseDeadline || null;
-  const totalMs = Math.max(1000, Number(sess.timerDurationMs || defaultMs));
-
-  if (pausedMs !== null && !dl) {
-    const expired = pausedMs <= 0;
-    return {
-      visible: true,
-      running: false,
-      paused: true,
-      expired,
-      remainingMs: pausedMs,
-      totalMs,
-      pct: Math.max(0, Math.min(100, (pausedMs / totalMs) * 100)),
-      zone: expired ? 'expired' : 'paused',
-      statusText: expired ? '⏰ หมดเวลาแล้ว! (หยุดค้างไว้ · รอครูกดปิดกิจกรรม)' : '⏸ พักเวลาชั่วคราว (กิจกรรมยังเปิดอยู่)'
-    };
-  }
-  if (dl) {
-    const rem = Math.max(0, dl - serverNowFn());
-    const expired = rem <= 0;
-    const zone = expired ? 'expired' : (rem < 30000 ? 'urgent' : (rem < 60000 ? 'warn' : 'normal'));
-    const statusText = expired
-      ? '⏰ หมดเวลาแล้ว! รีบกดส่งก่อนครูปิดกิจกรรม'
-      : zone === 'urgent'
-        ? '🚨 โค้งสุดท้าย! เหลือไม่ถึง 30 วินาที'
-        : zone === 'warn'
-          ? '🔥 เหลือไม่ถึง 1 นาที! เร่งมืออีกนิด'
-          : '⚡ กำลังจับเวลากิจกรรม';
-    return {
-      visible: true,
-      running: !expired,
-      paused: false,
-      expired,
-      remainingMs: rem,
-      totalMs,
-      pct: Math.max(0, Math.min(100, (rem / totalMs) * 100)),
-      zone,
-      statusText
-    };
-  }
-  return { visible: false, running: false, paused: false, expired: false, remainingMs: defaultMs, totalMs, pct: 100, zone: 'idle', statusText: '' };
 }
 
 function mlFormatTime(ms) {
@@ -3253,11 +3005,11 @@ function demoWorksheetSvgDataUrl(groupCode, pageNo) {
         '4. ผลการทดลองจริงด้วยไม้เมตร: แขวนตุ้ม 50 g ที่ 67.5 cm แล้วคานสมดุล'
       ]
     : [
-        '5. เปรียบเทียบผลทดลองกับทฤษฎี: ต่างกัน 0.5 cm จากความคลาดเคลื่อนการอ่านสเกล',
-        '   และจุดศูนย์กลางมวลไม้เมตรจริงอาจเยื้องจาก 50.0 cm เล็กน้อย',
-        '6. ข้อสรุปของกลุ่ม: เมื่อจุดหมุนไม่อยู่ที่ COM ต้องคิดโมเมนต์จากน้ำหนักไม้เมตรด้วย',
-        '   โดย ΣM ทวนเข็ม (จากตุ้ม 100 g) = ΣM ตามเข็ม (จากไม้เมตร + ตุ้ม 50 g)',
-        '7. พื้นที่แก้ไขหลังรับข้อเสนอแนะเพื่อน (ใช้ปากกาต่างสี ไม่ลบคำตอบเดิม)'
+        '4. ผลต่าง 0.5 cm อาจเกิดจากการอ่านสเกลหรือจุดศูนย์กลางมวลคลาดเคลื่อน',
+        '   น้ำหนักไม้เมตรอยู่ทางขวาของจุดหมุน จึงเกิดโมเมนต์ตามเข็มนาฬิกา',
+        '5. อีกวิธีหนึ่งคือเลื่อนตุ้ม 100 g ไปที่ 22 cm และตุ้ม 50 g ไปที่ 63 cm',
+        '   ตรวจสอบสมดุลได้จาก 100(45 − 22) = 280(50 − 45) + 50(63 − 45)',
+        'แก้ไขหลังรับข้อเสนอแนะเพื่อนด้วยปากกาต่างสีโดยไม่ลบคำตอบเดิม'
       ];
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420">
     <rect x="0" y="0" width="640" height="420" fill="#ffffff"/>
@@ -3459,7 +3211,7 @@ function renderDemoMenu(d) {
           <span class="pill ${prog.s1 ? 'done' : 'open'}">${prog.s1 ? 'ส่งแล้ว · ดูผลได้' : 'ขั้นที่ 1 · เปิดทดลอง'}</span>
         </div>
         <h2>1. Precheck + Predict</h2>
-        <p>ยืนยันรหัส 5 หลัก ทำข้อสอบความรู้เดิม 3 ข้อ + คาดการณ์คานข้อ 4 พร้อมแผนภาพ SVG ส่งแล้วดูผลสอบและแบบจำลองคานได้ทันที</p>
+        <p>ก่อนเรียน 3 ข้อและทายข้อ 4 พร้อมเหตุผล ในคาบใช้เวลารวม ${mlLessonTime('PRE_OPEN')} โหมดทดลองดูผลและแบบจำลองได้ทันที</p>
         <span class="menu-cta">${prog.s1 ? 'ดูใบยืนยันและผลสอบจำลอง' : 'เริ่มทำ Precheck + Predict'} ${icon('arrow')}</span>
       </button>
 
@@ -3469,7 +3221,7 @@ function renderDemoMenu(d) {
           <span class="pill ${prog.s2 ? 'done' : 'open'}">${prog.s2 ? 'ครบทุกขั้นแล้ว' : 'ขั้นที่ 2 · เปิดทดลอง'}</span>
         </div>
         <h2>2. งานกลุ่ม (Mock ครบวงจร)</h2>
-        <p>ลงทะเบียนสมาชิกจำลอง แนบภาพใบงาน A 2 หน้า (เลือกภาพจริงหรือใช้ภาพตัวอย่าง) กดให้ดาว 1–3 ดาว + พิมพ์คอมเมนต์ประเมินเพื่อน และอ่านข้อเสนอแนะ</p>
+        <p>ในคาบลงทะเบียนและทำใบงาน A ${mlLessonTime('GROUP_REGISTER')} ส่งภาพ 2 หน้า ${mlLessonTime('GROUP_UPLOAD')} ประเมินเพื่อนและโหวตดาว ${mlLessonTime('PEER_REVIEW')}</p>
         <span class="menu-cta">${prog.s2 ? 'ดูหลักฐานงานกลุ่มและการประเมิน' : 'เข้าทดลองงานกลุ่ม'} ${icon('arrow')}</span>
       </button>
 
@@ -3479,13 +3231,13 @@ function renderDemoMenu(d) {
           <span class="pill ${prog.s3 ? 'done' : 'open'}">${prog.s3 ? 'ส่งแล้ว · ดูผลรวมได้' : 'ขั้นที่ 3 · เปิดทดลอง'}</span>
         </div>
         <h2>3. Postcheck + Exit Ticket</h2>
-        <p>จำลองหลังฝึกใบงาน B กระดาษ ยืนยันตัวตนอีกครั้ง ทำ 4 ข้อสั้น + ประเมินตนเอง 1 ข้อ + สะท้อนผล 1 ข้อ แล้วดูตารางเปรียบเทียบก่อน–หลัง</p>
+        <p>หลังเรียน 4 ข้อและสะท้อนการเรียนรู้ 2 ข้อ ในคาบใช้เวลารวม ${mlLessonTime('POST_OPEN')} ส่งแล้วดูตารางเปรียบเทียบก่อน–หลัง</p>
         <span class="menu-cta">${prog.s3 ? 'ดูผลสอบและเปรียบเทียบก่อน–หลัง' : 'เริ่มทำ Postcheck + Exit Ticket'} ${icon('arrow')}</span>
       </button>
     </div>
 
     <div class="inline-notice" style="margin-top:18px;font-size:13px">
-      <strong>หมายเหตุระหว่างเมนู 2 และเมนู 3 (ใบงาน B กระดาษ):</strong> ในคาบเรียนจริงจะมีช่วงพักออนไลน์ให้นักเรียนฝึกทำ <strong>ใบงาน B บนกระดาษโดยปรึกษาเพื่อนได้</strong> (ไม่มีเมนู B ออนไลน์) จากนั้นจึงเปิดเมนู 3 เพื่อประเมินความเข้าใจรายบุคคลด้วยตนเอง
+      <strong>ใบงาน B บนกระดาษ · ${mlLessonTime('B_PRACTICE')}</strong> เริ่มข้อ 1 ด้วยเลขที่ของตนเอง ปรึกษาเพื่อนได้ ทำให้ครบ 3 ข้อแล้วส่งคาบหน้า ครูจับเวลาด้วยนาฬิกาแยกทุกกิจกรรม
     </div>
 
     ${(prog.s1 || prog.s2 || prog.s3) ? `
@@ -3614,7 +3366,7 @@ function renderDemoPre(d) {
           <h2>Precheck + Predict (4 ข้อชุดเดียว · DEMO)</h2>
           <p>${esc(id.displayFirst)} ${esc(id.displayLast)} · เลขที่ ${id.displayNo} · <span id="demoPreProg">Precheck ${answered}/3 ข้อ</span></p>
         </div>
-        <div style="text-align:right"><span class="pill open">โหมดทดลอง · 4 ข้อ</span></div>
+        <div style="text-align:right"><span class="pill open">4 ข้อ รวม ${mlLessonTime('PRE_OPEN')}</span></div>
       </div>
 
       <form id="demoPreForm">
@@ -3830,7 +3582,7 @@ function renderDemoPost(d) {
       <div class="card-box">
         <button class="button" data-demo-nav="menu" style="margin-bottom:14px">${icon('back')} กลับหน้าเมนูทดสอบ</button>
         <h1>ยืนยันข้อมูลก่อนทำ Postcheck + Exit Ticket (จำลอง)</h1>
-        <p>จำลองขั้นตอนหลังนักเรียนส่งใบงาน B กระดาษ แล้วเปิดมือถือมายืนยันตัวตนอีกครั้งเพื่อทำ Postcheck ด้วยตนเอง</p>
+        <p>หลังฝึกใบงาน B ให้ยืนยันตัวตนอีกครั้งเพื่อทำ Postcheck ด้วยตนเอง</p>
         <div class="id-summary-box">
           <div class="id-summary-row"><span>รหัสนักเรียน</span><strong>${esc(id.studentId)}</strong></div>
           <div class="id-summary-row"><span>ชื่อ–นามสกุล</span><strong>${esc(id.displayFirst)} ${esc(id.displayLast)}</strong></div>
@@ -3852,7 +3604,7 @@ function renderDemoPost(d) {
           <h2>Postcheck + Exit Ticket (ทำด้วยตนเอง · DEMO)</h2>
           <p>${esc(id.displayFirst)} ${esc(id.displayLast)} · เลขที่ ${id.displayNo} · <span id="demoPostProg">ตอบแล้ว ${ansCount}/4 ข้อ</span></p>
         </div>
-        <div style="text-align:right"><span class="pill open">โหมดทดลอง · 6 ข้อ</span></div>
+        <div style="text-align:right"><span class="pill open">6 ข้อ รวม ${mlLessonTime('POST_OPEN')}</span></div>
       </div>
 
       <form id="demoPostForm">
@@ -4317,7 +4069,6 @@ let view = 'rooms'; // rooms | room | identify | pre | group | post | teacher | 
 let selectedRoom = 'ม.4/1';
 let targetMenu = 'pre'; // pre | group | post
 let roomsData = null;
-let serverOffset = 0;
 let online = false;
 let deviceId = '';
 let teacherToken = '';
@@ -4441,8 +4192,6 @@ function syncGroupPreviewCache(myGroup) {
     }
   }
 }
-
-function serverNow() { return Date.now() + serverOffset; }
 
 function notify(text, isError = false) {
   clearTimeout(toastTimer);
@@ -4577,7 +4326,6 @@ function imgLoadingHtml(text = 'กำลังโหลดภาพใบงา
 function rpc(action, data = {}, endpoint = 'api', opts = {}) {
   return new Promise((resolve, reject) => {
     if (!HAS_BACKEND) { reject(makeErr('NO_BACKEND')); return; }
-    const sent = Date.now();
     const heavyActions = ['v2_createSession', 'v2_importRosterCommit', 'v2_exportRound', 'v2_recoverFailedSession', 'v2_getGroupImage'];
     const timeoutMs = (endpoint === 'apiUpload' || heavyActions.includes(action)) ? 60000 : 25000;
     const progressToken = opts?.silent ? null : beginGlobalProgress(opts?.label || mlRpcBusyLabel(action));
@@ -4595,8 +4343,6 @@ function rpc(action, data = {}, endpoint = 'api', opts = {}) {
           if (settled) return;
           done();
           if (!res?.ok) { finishErr(makeErr(res?.code || 'SERVICE_UNAVAILABLE')); return; }
-          const srv = res.data?.serverNow ?? res.data?.session?.serverNow;
-          if (typeof srv === 'number') serverOffset = srv - (sent + Date.now()) / 2;
           finishOk(res.data);
         })
         .withFailureHandler(() => {
@@ -4630,8 +4376,6 @@ function rpc(action, data = {}, endpoint = 'api', opts = {}) {
         let res;
         try { res = JSON.parse(txt); } catch { throw makeErr('GAS_POST_UNAVAILABLE'); }
         if (!res?.ok) throw makeErr(res?.code || 'SERVICE_UNAVAILABLE');
-        const srv = res.data?.serverNow ?? res.data?.session?.serverNow;
-        if (typeof srv === 'number') serverOffset = srv - (sent + Date.now()) / 2;
         finishOk(res.data);
       })
       .catch(err => {
@@ -4749,7 +4493,7 @@ function savePostDraft() {
 
 function effectiveStudentPhase(sess) {
   if (!sess) return null;
-  // Timer is strictly a pacing cue; ONLY the teacher advancing/closing changes phase!
+  // Only the teacher changes phase. Planned durations are informational.
   return sess.phase;
 }
 
@@ -4858,6 +4602,8 @@ function renderRoomMenuView() {
   const groupOpen = Boolean(active && groupPhases.includes(phase));
   const groupViewable = Boolean(active && ['B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase) && hasSnap && studentSnap.group?.myGroup);
   const postOpen = Boolean(active && phase === 'POST_OPEN');
+  const postPrep = Boolean(active && phase === 'B_PRACTICE');
+  const postAccessible = postOpen || postPrep || postDone;
 
   const prePill = preDone
     ? '<span class="pill done">ส่งแล้ว</span>'
@@ -4870,8 +4616,8 @@ function renderRoomMenuView() {
           : '<span class="pill locked">ยังไม่เปิด</span>';
 
   const groupSub = !active ? 'ยังไม่เปิด' :
-    phase === 'GROUP_REGISTER' ? 'เปิดลงทะเบียนกลุ่ม' :
-    phase === 'GROUP_UPLOAD' ? 'ลงทะเบียน & แนบใบงาน A' :
+    phase === 'GROUP_REGISTER' ? 'ลงทะเบียนและทำใบงาน A' :
+    phase === 'GROUP_UPLOAD' ? 'แนบภาพใบงาน A' :
     phase === 'PEER_REVIEW' ? 'เปิดประเมินเพื่อน & โหวตดาว' :
     phase === 'GROUP_DISCUSS' ? 'ดูข้อเสนอแนะ' :
     groupViewable ? 'ดูย้อนหลัง' : 'ยังไม่เปิด';
@@ -4886,9 +4632,11 @@ function renderRoomMenuView() {
     ? '<span class="pill done">ส่งแล้ว</span>'
     : postOpen
       ? '<span class="pill open">เปิดอยู่</span>'
-      : active && ['POST_CLOSED', 'ARCHIVED'].includes(phase)
-        ? '<span class="pill closed">ปิดรับแล้ว</span>'
-        : '<span class="pill locked">ยังไม่เปิด</span>';
+      : postPrep
+        ? '<span class="pill open">ยืนยันตัวตนรอเริ่ม</span>'
+        : active && ['POST_CLOSED', 'ARCHIVED'].includes(phase)
+          ? '<span class="pill closed">ปิดรับแล้ว</span>'
+          : '<span class="pill locked">ยังไม่เปิด</span>';
 
   return `
     <div class="menu-header">
@@ -4908,7 +4656,7 @@ function renderRoomMenuView() {
     </div>
 
     ${phase === 'PREP' ? `<div class="inline-notice" style="margin-bottom:18px;font-size:13px"><strong>เตรียมเริ่มกิจกรรมที่ 1:</strong> กดเมนู <strong>1. Precheck + Predict</strong> เพื่อพิมพ์รหัส 5 หลักเช็กชื่อรอไว้ก่อนได้เลย เมื่อครูเปิดกิจกรรมแบบทดสอบจะแสดงอัตโนมัติ</div>` : ''}
-    ${phase === 'B_PRACTICE' ? `<div class="inline-notice" style="margin-bottom:18px;font-size:13px"><strong>ช่วงฝึกประยุกต์ใช้ (ใบงาน B กระดาษ):</strong> พักการใช้งานมือถือ ลองทำใบงาน B บนกระดาษโดยปรึกษาเพื่อนได้ (ที่เหลือเอาไปทำต่อส่งหลังคาบ) เมื่อครูให้สัญญาณจึงเปิดเมนู <strong>Postcheck + Exit Ticket</strong></div>` : ''}
+    ${postPrep ? `<div class="inline-notice" style="margin-bottom:18px"><strong>ใบงาน B บนกระดาษ · ${mlLessonTime('B_PRACTICE')}</strong> เริ่มข้อ 1 ด้วยเลขที่ของตนเอง เสร็จแล้วเริ่มข้อ 2 ได้ ปรึกษาเพื่อนได้ ทำให้ครบ 3 ข้อแล้วส่งคาบหน้า เมื่อครูให้สัญญาณให้ยืนยันรหัสที่เมนู 3</div>` : ''}
 
     ${hasSnap ? `<div class="inline-notice" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <span>ผู้ใช้งานปัจจุบัน: <strong>${esc(studentSnap.student.displayFirst)} ${esc(studentSnap.student.displayLast)}</strong> (เลขที่ ${studentSnap.student.displayNo} · รหัส ${esc(studentSnap.student.studentId)})</span>
@@ -4922,7 +4670,7 @@ function renderRoomMenuView() {
           ${prePill}
         </div>
         <h2>1. Precheck + Predict</h2>
-        <p>ตรวจสอบความรู้เดิม 3 ข้อ และคาดการณ์ก่อนทดลอง 1 ข้อ ส่งครั้งเดียวโดยไม่เฉลยระหว่างทำ</p>
+        <p>ก่อนเรียน 3 ข้อและทายข้อ 4 พร้อมเหตุผล ใช้เวลารวม ${mlLessonTime('PRE_OPEN')} แล้วส่งครั้งเดียว</p>
         <span class="menu-cta">${preDone ? 'ดูใบยืนยันการส่ง' : preOpen ? 'เข้าทำ Precheck + Predict' : prePrep ? (hasSnap ? 'เข้าหน้ารอครูเปิดกิจกรรม' : 'ยืนยันรหัส 5 หลัก รอครูเปิด') : 'รอครูเปิดกิจกรรม'} ${preAccessible ? icon('arrow') : icon('lock')}</span>
       </button>
 
@@ -4932,18 +4680,18 @@ function renderRoomMenuView() {
           ${groupPill}
         </div>
         <h2>2. งานกลุ่ม</h2>
-        <p>ตัวแทนลงทะเบียนสมาชิก แนบภาพใบงาน A 2 หน้า ประเมินกลุ่มเพื่อนด้วยดาวและเหตุผล และอ่านข้อเสนอแนะ</p>
+        <p>ลงทะเบียนและทำใบงาน A ${mlLessonTime('GROUP_REGISTER')} ส่งภาพ 2 หน้า ${mlLessonTime('GROUP_UPLOAD')} ประเมินเพื่อนและโหวตดาว ${mlLessonTime('PEER_REVIEW')}</p>
         <span class="menu-cta">${groupOpen ? groupSub : groupViewable ? 'ดูข้อเสนอแนะของกลุ่ม' : 'รอครูเปิดงานกลุ่ม'} ${groupOpen || groupViewable ? icon('arrow') : icon('lock')}</span>
       </button>
 
-      <button class="menu-card ${postOpen || postDone ? 'open' : 'locked'}" data-open-menu="post" aria-disabled="${!(postOpen || postDone)}">
+      <button class="menu-card ${postAccessible ? 'open' : 'locked'}" data-open-menu="post" aria-disabled="${!postAccessible}">
         <div class="menu-card-head">
           <span class="menu-icon">${icon('check')}</span>
           ${postPill}
         </div>
         <h2>3. Postcheck + Exit Ticket</h2>
-        <p>ตรวจสอบความเข้าใจด้วยตนเองหลังฝึกใบงาน B (4 ข้อสั้น + ประเมินตนเองและสะท้อนการเรียนรู้)</p>
-        <span class="menu-cta">${postDone ? 'ดูใบยืนยันการส่ง' : postOpen ? 'เข้าทำ Postcheck + Exit Ticket' : 'รอครูเปิดกิจกรรมที่ 3'} ${postOpen || postDone ? icon('arrow') : icon('lock')}</span>
+        <p>หลังเรียน 4 ข้อและสะท้อนการเรียนรู้ 2 ข้อ ทำด้วยตนเอง ใช้เวลารวม ${mlLessonTime('POST_OPEN')}</p>
+        <span class="menu-cta">${postDone ? 'ดูใบยืนยันการส่ง' : postOpen ? 'เข้าทำ Postcheck + Exit Ticket' : postPrep ? 'ยืนยันรหัส 5 หลัก รอครูเปิด' : 'รอครูเปิดกิจกรรมที่ 3'} ${postAccessible ? icon('arrow') : icon('lock')}</span>
       </button>
     </div>
 
@@ -5018,6 +4766,24 @@ function renderIdentifyView() {
   `;
 }
 
+function renderQuizWaiting(st, isPost) {
+  const name = isPost ? 'Postcheck + Exit Ticket' : 'Precheck + Predict';
+  const time = mlLessonTime(isPost ? 'POST_OPEN' : 'PRE_OPEN');
+  return `
+    <section class="stage">
+      <div class="ready-orbit">${icon('check')}</div>
+      <h1>${isPost ? 'ยืนยันข้อมูลเรียบร้อยแล้ว' : 'เช็กชื่อเรียบร้อยแล้ว'} · รอครูเปิดกิจกรรม</h1>
+      <p><strong>${name} รวม ${time}</strong><br>เปิดหน้านี้ค้างไว้ คำถามจะแสดงเมื่อครูเปิดรับคำตอบ</p>
+      <div class="student-tag">${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · รหัส ${esc(st.studentId)}</div>
+      <div class="btn-row" style="justify-content:center">
+        <button class="button primary" data-action="refresh">${icon('refresh')} อัปเดตสถานะตอนนี้</button>
+        <button class="button" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
+      </div>
+    </section>
+    ${footerHtml()}
+  `;
+}
+
 function renderPreView() {
   if (!studentClaim || !studentSnap) return renderRoomMenuView();
   const s = studentSnap.session;
@@ -5044,21 +4810,7 @@ function renderPreView() {
     `;
   }
 
-  if (phase === 'PREP') {
-    return `
-      <section class="stage">
-        <div class="ready-orbit">${icon('check')}</div>
-        <h1>เช็กชื่อเรียบร้อยแล้ว · รอครูเปิดกิจกรรม</h1>
-        <p>เปิดหน้าจอนี้ค้างไว้ได้เลย เมื่อครูเปิดกิจกรรม <strong>Precheck + Predict</strong> แบบทดสอบ 4 ข้อจะแสดงขึ้นอัตโนมัติทันที</p>
-        <div class="student-tag">${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · รหัส ${esc(st.studentId)}</div>
-        <div class="btn-row" style="justify-content:center">
-          <button class="button primary" data-action="refresh">${icon('refresh')} อัปเดตสถานะตอนนี้</button>
-          <button class="button" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
-        </div>
-      </section>
-      ${footerHtml()}
-    `;
-  }
+  if (phase === 'PREP') return renderQuizWaiting(st, false);
 
   if (phase !== 'PRE_OPEN' && !preDraft.pending) {
     return `
@@ -5086,11 +4838,11 @@ function renderPreView() {
       </div>
       <div class="quiz-sticky">
         <div>
-          <h2>Precheck + Predict (4 ข้อชุดเดียว)</h2>
+          <h2>Precheck + Predict</h2>
           <p>${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · <span id="preProgress">Precheck ${answeredCount}/3 ข้อ</span></p>
         </div>
         <div style="text-align:right">
-          <span class="pill open">เปิดรับคำตอบ · 4 ข้อ</span>
+          <span class="pill open">4 ข้อ รวม ${mlLessonTime('PRE_OPEN')}</span>
         </div>
       </div>
 
@@ -5513,7 +5265,7 @@ function renderGroupView() {
       <button class="button" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <button class="button" data-action="refresh" style="min-height:38px;padding:6px 12px">${icon('refresh')} รีเฟรช</button>
-        <span class="pill open">${esc(ML_PHASE_META[phase]?.short || phase)}</span>
+        <span class="pill open">${esc(ML_PHASE_META[phase]?.short || phase)}${['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW'].includes(phase) ? ' · ' + mlLessonTime(phase) : ''}</span>
       </div>
     </div>
     ${bodyHtml}
@@ -5532,7 +5284,7 @@ function renderPostView() {
       <section class="stage">
         <div class="ready-orbit">${icon('check')}</div>
         <h1>ส่ง Postcheck + Exit Ticket เรียบร้อยแล้ว</h1>
-        <p>ขอบคุณที่ตั้งใจทำด้วยตนเอง · กรุณาเก็บมือถือและร่วมถาม–ตอบสรุปบทเรียนกับครู<br>ไม่ต้องดูคะแนนในคาบเรียน</p>
+        <p>เก็บมือถือและร่วมสรุปบทเรียนกับครู<br>ทำใบงาน B ให้ครบทั้ง 3 ข้อแล้วส่งคาบหน้า</p>
         <div class="student-tag">${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · รหัส ${esc(st.studentId)}</div>
         <div class="receipt">
           <strong>หลักฐานยืนยันจากเซิร์ฟเวอร์</strong><br>
@@ -5547,26 +5299,28 @@ function renderPostView() {
     `;
   }
 
-  // One-tap identity re-confirmation before opening Postcheck (blueprint §2.1 & Phase 4)
-  if (postIdentityConfirmedFor !== `${s.sessionId}:${st.studentId}` && phase === 'POST_OPEN') {
+  // Identity can be confirmed before the teacher opens Postcheck.
+  if (postIdentityConfirmedFor !== `${s.sessionId}:${st.studentId}` && ['B_PRACTICE', 'POST_OPEN'].includes(phase)) {
     return `
       <div class="card-box">
         <button class="button" data-action="goRoom" style="margin-bottom:14px">${icon('back')} กลับหน้าเมนู</button>
         <h1>ยืนยันข้อมูลก่อนทำ Postcheck + Exit Ticket</h1>
-        <p>ตรวจสอบว่าเป็นข้อมูลของตนเอง (ทำด้วยตนเองเงียบ ๆ · 4 ข้อสั้น + สะท้อนผล 2 ข้อ)</p>
+        <p>ตรวจสอบรหัส 5 หลักและชื่อของตนเอง ทำข้อสอบ 4 ข้อและสะท้อนผล 2 ข้อ รวม ${mlLessonTime('POST_OPEN')}</p>
         <div class="id-summary-box">
           <div class="id-summary-row"><span>รหัสนักเรียน</span><strong>${esc(st.studentId)}</strong></div>
           <div class="id-summary-row"><span>ชื่อ–นามสกุล</span><strong>${esc(st.displayFirst)} ${esc(st.displayLast)}</strong></div>
           <div class="id-summary-row"><span>เลขที่ / ห้อง</span><strong>เลขที่ ${st.displayNo} · ${esc(st.room)}</strong></div>
         </div>
         <div class="btn-row">
-          <button class="button primary" data-action="confirmPostIdentity">${icon('check')} ใช่ ข้อมูลของฉัน · เริ่มทำ Postcheck</button>
+          <button class="button primary" data-action="confirmPostIdentity">${icon('check')} ใช่ ข้อมูลของฉัน · ${phase === 'B_PRACTICE' ? 'รอครูเปิดกิจกรรม' : 'เริ่มทำ Postcheck'}</button>
           <button class="button" data-action="switchStudent">เปลี่ยนรหัสนักเรียน</button>
         </div>
       </div>
       ${footerHtml()}
     `;
   }
+
+  if (phase === 'B_PRACTICE') return renderQuizWaiting(st, true);
 
   if (phase !== 'POST_OPEN' && !postDraft.pending) {
     return `
@@ -5594,11 +5348,11 @@ function renderPostView() {
       </div>
       <div class="quiz-sticky">
         <div>
-          <h2>Postcheck + Exit Ticket (ทำด้วยตนเอง)</h2>
+          <h2>Postcheck + Exit Ticket</h2>
           <p>${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · <span id="postProgress">ตอบแล้ว ${ansCount}/4 ข้อ</span></p>
         </div>
         <div style="text-align:right">
-          <span class="pill open">เปิดรับคำตอบ · 6 ข้อ</span>
+          <span class="pill open">6 ข้อ รวม ${mlLessonTime('POST_OPEN')}</span>
         </div>
       </div>
 
@@ -5691,7 +5445,7 @@ function renderTeacherView() {
     <div class="page-heading">
       <div>
         <h1>ศูนย์ควบคุมครู · Moment Lab Classroom</h1>
-        <p>แบ่ง 3 กิจกรรมชัดเจน (Precheck + ข้อ 4 · งานกลุ่ม & โหวตดาว · Postcheck & เทียบก่อน–หลัง) · ครูคุมเวลาและกดรีเฟรชเอง</p>
+        <p>ครูจับเวลาด้วยนาฬิกาแยก เปิด–ปิดรับเอง และกดรีเฟรชเพื่อดูยอดล่าสุด</p>
       </div>
       <div class="actions">
         ${dashboard ? `<button class="button primary" data-action="refresh">${icon('refresh')} รีเฟรชข้อมูลล่าสุด</button>` : ''}
@@ -5761,6 +5515,12 @@ function renderTeacherView() {
   return `${headerControls}${archivedNotice}${tabBody}${footerHtml()}`;
 }
 
+function renderTeachingCue(phase) {
+  const cue = ML_TEACHER_CUES[phase];
+  return cue && ML_PHASE_META[phase].tab === teacherTab
+    ? `<p class="teaching-cue">${esc(cue)}</p>` : '';
+}
+
 function renderTeacherOverviewTab(isArch = false) {
   const d = dashboard;
   const s = d.session;
@@ -5785,8 +5545,9 @@ function renderTeacherOverviewTab(isArch = false) {
         </div>
       </div>
       ${!isArch ? `
+        ${renderTeachingCue(s.phase)}
         <div class="activity-stage-btns">
-          <button type="button" class="button ${s.phase === 'PRE_OPEN' ? 'primary' : ''}" data-jump-phase="PRE_OPEN">${icon('play')} ${s.phase === 'PRE_OPEN' ? '✓ กำลังเปิดรับ Precheck + ข้อ 4' : '1. เปิดรับ Precheck + ข้อ 4'}</button>
+          <button type="button" class="button ${s.phase === 'PRE_OPEN' ? 'primary' : ''}" data-jump-phase="PRE_OPEN">${icon('play')} ${s.phase === 'PRE_OPEN' ? '✓ กำลังรับ' : '1. เปิดรับ'} Precheck + Predict · ${mlLessonTime('PRE_OPEN')}</button>
           <button type="button" class="button ${s.phase === 'PRE_CLOSED' || s.phase === 'DEMO' ? 'primary' : ''}" data-jump-phase="PRE_CLOSED">${icon('check')} ${s.phase === 'PRE_CLOSED' || s.phase === 'DEMO' ? '✓ ปิดรับแล้ว (ดูแนวคิด & ผลทาย)' : '2. ปิดรับ & ดูแนวคิด/ผลทาย'}</button>
           <button type="button" class="button" data-quick-projector="PRE_DIST">${icon('screen')} ฉายกราฟ Precheck (ไม่โชว์ชื่อ)</button>
           <button type="button" class="button" data-action="projectPredict">${icon('screen')} ฉายข้อ 4 + แบบจำลองคาน</button>
@@ -5944,10 +5705,12 @@ function renderTeacherGroupsTab(isArch = false) {
         </div>
       </div>
       ${!isArch ? `
+        ${renderTeachingCue(s.phase)}
         <div class="activity-stage-btns">
-          <button type="button" class="button ${s.phase === 'GROUP_UPLOAD' || s.phase === 'GROUP_REGISTER' ? 'primary' : ''}" data-jump-phase="GROUP_UPLOAD">${icon('upload')} ${s.phase === 'GROUP_UPLOAD' ? '✓ กำลังเปิดลงทะเบียน & อัปโหลดใบงาน A' : '1. เปิดลงทะเบียน & อัปโหลดใบงาน A'}</button>
-          <button type="button" class="button ${s.phase === 'PEER_REVIEW' ? 'primary' : ''}" data-jump-phase="PEER_REVIEW">${icon('star')} ${s.phase === 'PEER_REVIEW' ? '✓ กำลังเปิดประเมินเพื่อน & โหวตดาว' : '2. เปิดประเมินเพื่อน & โหวตดาว'}</button>
-          <button type="button" class="button ${s.phase === 'GROUP_DISCUSS' ? 'primary' : ''}" data-jump-phase="GROUP_DISCUSS">${icon('screen')} ${s.phase === 'GROUP_DISCUSS' ? '✓ ปิดโหวต · พรีเซนต์ & อ่านคอมเมนต์' : '3. ปิดโหวต · พรีเซนต์ & อ่านคอมเมนต์'}</button>
+          <button type="button" class="button ${s.phase === 'GROUP_REGISTER' ? 'primary' : ''}" data-jump-phase="GROUP_REGISTER">${icon('users')} ${s.phase === 'GROUP_REGISTER' ? '✓' : '1.'} ลงทะเบียนและทำใบงาน A · ${mlLessonTime('GROUP_REGISTER')}</button>
+          <button type="button" class="button ${s.phase === 'GROUP_UPLOAD' ? 'primary' : ''}" data-jump-phase="GROUP_UPLOAD">${icon('upload')} ${s.phase === 'GROUP_UPLOAD' ? '✓ กำลังรับ' : '2. เปิดรับ'} ภาพ 2 หน้า · ${mlLessonTime('GROUP_UPLOAD')}</button>
+          <button type="button" class="button ${s.phase === 'PEER_REVIEW' ? 'primary' : ''}" data-jump-phase="PEER_REVIEW">${icon('star')} ${s.phase === 'PEER_REVIEW' ? '✓' : '3.'} ประเมินเพื่อนและโหวตดาว · ${mlLessonTime('PEER_REVIEW')}</button>
+          <button type="button" class="button ${s.phase === 'GROUP_DISCUSS' ? 'primary' : ''}" data-jump-phase="GROUP_DISCUSS">${icon('screen')} ${s.phase === 'GROUP_DISCUSS' ? '✓ ปิดโหวตแล้ว' : '4. ปิดโหวต'} · นำเสนอและแก้ใบงาน</button>
           ${activePresenter ? `<button type="button" class="button lime" data-present-group="${esc(activePresenter)}">${icon('screen')} 👑 แสดง 2 ใบงานเต็มจอ (${esc(activePresenter)})</button>` : ''}
         </div>
       ` : ''}
@@ -6110,10 +5873,11 @@ function renderTeacherOutcomesTab(isArch = false) {
           </div>
         </div>
         ${!isArch ? `
+          ${renderTeachingCue(s.phase)}
           <div class="activity-stage-btns">
-            <button type="button" class="button ${s.phase === 'POST_OPEN' ? 'primary' : ''}" data-jump-phase="POST_OPEN">${icon('play')} ${s.phase === 'POST_OPEN' ? '✓ กำลังเปิดรับ Postcheck + สะท้อนผล' : '1. เปิดรับ Postcheck + สะท้อนผล (6 ข้อ)'}</button>
-            <button type="button" class="button ${s.phase === 'POST_CLOSED' ? 'primary' : ''}" data-jump-phase="POST_CLOSED">${icon('check')} ${s.phase === 'POST_CLOSED' ? '✓ ปิดรับแล้ว (ดูผลเทียบก่อน–หลัง)' : '2. ปิดรับ & ดูผลเทียบก่อน–หลัง'}</button>
-            <button type="button" class="button ghost" data-action="openWrenchProjector">${icon('screen')} ฉายภาพประแจ (ใบงาน B)</button>
+            <button type="button" class="button ${s.phase === 'B_PRACTICE' ? 'primary' : ''}" data-action="openWrenchProjector">${icon('screen')} ${s.phase === 'B_PRACTICE' ? '✓' : '1.'} ฉายประแจ แล้วทำใบงาน B ${mlLessonTime('B_PRACTICE')}</button>
+            <button type="button" class="button ${s.phase === 'POST_OPEN' ? 'primary' : ''}" data-jump-phase="POST_OPEN">${icon('play')} ${s.phase === 'POST_OPEN' ? '✓ กำลังรับ' : '2. เปิดรับ'} Postcheck + Exit Ticket · ${mlLessonTime('POST_OPEN')}</button>
+            <button type="button" class="button ${s.phase === 'POST_CLOSED' ? 'primary' : ''}" data-jump-phase="POST_CLOSED">${icon('check')} ${s.phase === 'POST_CLOSED' ? '✓ ปิดรับแล้ว' : '3. ปิดรับ'} · ดูผลเทียบก่อน–หลัง</button>
           </div>
         ` : ''}
       </section>
@@ -6462,7 +6226,7 @@ function renderProjectorView() {
       <div class="proj-board-header">
         <div>
           <h2 class="proj-accent-title" style="margin:0">🏆 กระดานงานกลุ่มทั้ง ${p.groupSummary.length} ทีม & ดาวออร่าสด</h2>
-          <p class="muted" style="margin:4px 0 0;font-size:0.88rem">ส่งภาพครบ ${p.counts.groupsUploadedCount}/${p.counts.groupCount} กลุ่ม · โหวตดาวแล้ว ${p.counts.reviewsSubmittedCount}/${p.counts.groupCount} คู่ · ปลอดข้อมูลส่วนบุคคล</p>
+          <p class="muted" style="margin:4px 0 0;font-size:0.88rem">ส่งภาพครบ ${p.counts.groupsUploadedCount}/${p.counts.groupCount} กลุ่ม · โหวตดาวแล้ว ${p.counts.reviewsSubmittedCount}/${p.counts.groupCount} คู่${['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW'].includes(s.phase) ? ' · ' + esc(ML_PHASE_META[s.phase].short) + ' ' + mlLessonTime(s.phase) : ''} · ปลอดข้อมูลส่วนบุคคล</p>
         </div>
         <div class="proj-board-controls">
           <button class="button primary" data-action="refreshBoard">${icon('refresh')} รีเฟรช ${p.groupSummary.length} ทีม</button>
@@ -6594,10 +6358,11 @@ function renderProjectorView() {
 
     stageHtml = `
       <h1>${esc(s.label)}</h1>
-      <p class="subline">${esc(ML_PHASE_META[s.phase]?.label || s.phase)}</p>
+      <p class="subline">${esc(ML_PHASE_META[s.phase]?.label || s.phase)}${ML_LESSON_MINUTES[s.phase] && s.phase !== 'B_PRACTICE' ? ' · ' + mlLessonTime(s.phase) : ''}</p>
       ${s.phase === 'B_PRACTICE' ? `
         <div style="max-width:780px;width:100%;margin:12px auto 6px">
           ${renderWrenchDiagram({ dark: darkProj, revealed: s.projectorWrenchReveal })}
+          <p>ใบงาน B · ${mlLessonTime('B_PRACTICE')} เริ่มข้อ 1 ด้วยเลขที่ของตนเอง ทำครบทั้ง 3 ข้อแล้วส่งคาบหน้า</p>
           <div class="btn-row" style="justify-content:center;margin-top:10px">
             <button class="button ${s.projectorWrenchReveal ? 'ghost' : 'primary'}" data-action="toggleWrenchReveal">${s.projectorWrenchReveal ? 'ซ่อนเฉลยแรงประแจยาว' : 'เฉลยแรงประแจยาว (20 N)'}</button>
           </div>
@@ -7094,7 +6859,7 @@ async function openStudentMenu(menu) {
     notify('เมนูงานกลุ่มยังไม่เปิดใช้งาน กรุณารอสัญญาณจากครู', true);
     return;
   }
-  if (menu === 'post' && phase !== 'POST_OPEN' && !hasPostReceipt) {
+  if (menu === 'post' && phase !== 'POST_OPEN' && phase !== 'B_PRACTICE' && !hasPostReceipt) {
     notify('เมนู Postcheck + Exit Ticket ยังไม่เปิด กรุณารอสัญญาณจากครูช่วงที่ 7', true);
     return;
   }
@@ -7172,7 +6937,7 @@ async function openCreateSessionModal() {
           <label class="field-label" for="csPurpose" style="margin-top:0">ประเภทการใช้งาน</label>
           <select class="field" id="csPurpose">
             <option value="TEST">TEST · ทดสอบระบบ</option>
-            <option value="PILOT">PILOT · นำร่องจับเวลา</option>
+            <option value="PILOT">PILOT · ทดลองนำร่อง</option>
             <option value="REAL">REAL · การสอนจริง</option>
           </select>
         </div>
@@ -7194,7 +6959,7 @@ async function openCreateSessionModal() {
           </select>
         </div>
       </div>
-      <p class="muted" style="font-size:12px;margin-top:8px">ครูเป็นผู้เปิด–ปิดแต่ละกิจกรรมและคุมเวลาในห้องเรียนเองอย่างอิสระ (ไม่มีตัวจับเวลาอัตโนมัติมากวนหน้าจอ)</p>
+      <p class="muted" style="font-size:12px;margin-top:8px">Precheck + Predict รวม ${mlLessonTime('PRE_OPEN')} · Postcheck + Exit Ticket รวม ${mlLessonTime('POST_OPEN')}<br>ครูใช้นาฬิกาแยกและกดเปิด–ปิดรับเองทุกกิจกรรม</p>
       <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px">
         <input type="checkbox" id="csRequirePin"> เปิดใช้รหัสเข้าคาบ (Room PIN 4 หลัก)
       </label>
@@ -7238,8 +7003,8 @@ async function openCreateSessionModal() {
         purpose: $('#csPurpose').value,
         label: $('#csLabel').value.trim(),
         groupCount: Number($('#csGroups').value),
-        preDurationMs: 180000,
-        postDurationMs: 300000,
+        preDurationMs: ML_LESSON_MINUTES.PRE_OPEN * 60000,
+        postDurationMs: ML_LESSON_MINUTES.POST_OPEN * 60000,
         predictLeftPosCm: aVal === '' ? null : Number(aVal),
         requirePin: $('#csRequirePin').checked,
         splitPredictGate: $('#csSplitQ4').checked
@@ -7591,8 +7356,8 @@ async function refresh(force = false, opts = {}) {
         }
         // Avoid disruptive re-renders while student is typing inside quiz/group forms!
         const stamp = JSON.stringify([
-          view, selectedRoom, roomsData?.activeSession?.sessionId, roomsData?.activeSession?.phase, roomsData?.activeSession?.phaseDeadline, roomsData?.activeSession?.timerPausedRemainingMs,
-          studentSnap?.session?.phase, studentSnap?.session?.phaseDeadline, studentSnap?.session?.timerPausedRemainingMs, studentSnap?.preReceipt?.receipt, studentSnap?.postReceipt?.receipt,
+          view, selectedRoom, roomsData?.activeSession?.sessionId, roomsData?.activeSession?.phase,
+          studentSnap?.session?.phase, studentSnap?.preReceipt?.receipt, studentSnap?.postReceipt?.receipt,
           studentSnap?.preQuiz?.predictUnlocked, studentSnap?.group?.myGroup?.uploadStatus,
           studentSnap?.group?.myGroup?.pagesUploaded, studentSnap?.group?.myGroup?.pageMeta?.map(m => m?.fileId || ''),
           studentSnap?.group?.myGroup?.canEditUpload, studentSnap?.group?.myGroup?.teacherDeletedPage, studentSnap?.group?.assignedPeer?.uploadStatus,
@@ -7640,8 +7405,9 @@ function schedulePoll() {
     pollTimer = setTimeout(async () => { await refresh(false); schedulePoll(); }, 8000 + Math.random() * 800);
     return;
   }
-  const waitingInPrep = view === 'pre' && studentSnap?.session?.phase === 'PREP';
-  const baseMs = waitingInPrep ? 4500 : ((view === 'pre' || view === 'post') ? 12000 : (view === 'projector' ? 7500 : 7000));
+  const waitingForQuiz = (view === 'pre' && studentSnap?.session?.phase === 'PREP')
+    || (view === 'post' && studentSnap?.session?.phase === 'B_PRACTICE');
+  const baseMs = waitingForQuiz ? 4500 : ((view === 'pre' || view === 'post') ? 12000 : (view === 'projector' ? 7500 : 7000));
   pollTimer = setTimeout(async () => { await refresh(false); schedulePoll(); }, baseMs + Math.random() * 1200);
 }
 
@@ -8063,7 +7829,7 @@ document.addEventListener('click', async e => {
     return;
   }
 
-  // Fast 1-click direct jump on the 12-Step Guideline Strip (zero popup except permanent ARCHIVED!)
+  // Manual activity controls. Only archiving requires confirmation.
   const jumpPh = e.target.closest('[data-jump-phase]');
   if (jumpPh && !jumpPh.disabled && selectedSessionId) {
     const target = jumpPh.dataset.jumpPhase;

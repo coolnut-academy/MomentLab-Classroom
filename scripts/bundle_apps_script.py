@@ -4,6 +4,7 @@ Use --fixture to build a self-contained synthetic test bundle independent of pri
 """
 from pathlib import Path
 import argparse
+import hashlib
 import json
 import re
 from build import ROOT, build
@@ -98,9 +99,14 @@ def bundle(fixture=False, output_path=None):
  * Deploy a NEW VERSION after updating project code.
  */
 '''
-    settings = 'var TEACHER_SECRET_CODE = ' + js_string(secret) + ';\n'
-    settings += 'var MC_SECRET_SALT = ' + js_string(salt) + ';\n'
-    settings += 'var MC_SECRET_HASH = digest_(MC_SECRET_SALT + TEACHER_SECRET_CODE);\n'
+    # Ship the same verifier as the multi-file server, without the login password.
+    digest = hashlib.sha256((salt + secret).encode('utf-8')).hexdigest()
+    if not fixture:
+        saved = re.search(r"""var MC_SECRET_HASH\s*=\s*(['"])([a-f0-9]{64})\1\s*;""", verifier)
+        if not saved or saved.group(2) != digest:
+            raise SystemExit('Teacher verifier mismatch. Check apps-script/Secrets.gs and .private/teacher-access.txt.')
+    settings = 'var MC_SECRET_SALT = ' + js_string(salt) + ';\n'
+    settings += 'var MC_SECRET_HASH = ' + js_string(digest) + ';\n'
     settings += 'var ML_PRIVATE_CONFIG = ' + json.dumps(priv_cfg, ensure_ascii=False) + ';\n\n'
 
     embedded = '\n/** Private HTML renderer: emits ONLY public frontend code, never server keys/content. */\n'

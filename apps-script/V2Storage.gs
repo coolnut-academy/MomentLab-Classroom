@@ -7,15 +7,14 @@
 var ML_SCHEMA_VERSION = 'ML_V2_0';
 var ML_CONFIG_VERSION = '2026.12.07-v2.0';
 var ML_DEFAULT_MAX_SESSIONS = 10;
-var ML_DEFAULT_PRE_MS = 180000;   // 3 minutes (Precheck Q1-3 + Predict Q4 — aligned with 60-min script)
+var ML_DEFAULT_PRE_MS = 240000;   // 4 minutes (Precheck Q1-3 + Predict Q4)
 var ML_DEFAULT_POST_MS = 300000;  // 5 minutes (Postcheck Q1-4 + Exit Ticket 5-6)
 var ML_ACTIVITY_TIMER_DEFAULTS_MS = {
   GROUP_REGISTER: 1080000,        // 18 minutes (Worksheet A lab + group registration)
   GROUP_UPLOAD: 120000,           // 2 minutes (Worksheet A 2-page photo upload)
   PEER_REVIEW: 240000,            // 4 minutes (Peer rubric + Web star voting)
-  B_PRACTICE: 180000              // 3 minutes (Worksheet B starter practice after wrench chat)
+  B_PRACTICE: 300000              // 5 minutes (Worksheet B after the wrench discussion)
 };
-var ML_SOFT_TIMED_PHASES = ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'B_PRACTICE'];
 var ML_CLAIM_TTL_MS = 21600000;   // 6 hours
 
 var ML_CLASSROOMS = [
@@ -1228,6 +1227,12 @@ function mlResolveTeacherSession_(book, sessionId) {
   return active;
 }
 
+function mlPlannedDurationMs_(s, phase) {
+  if (phase === 'PRE_OPEN') return s.pre_duration_ms;
+  if (phase === 'POST_OPEN') return s.post_duration_ms;
+  return ML_ACTIVITY_TIMER_DEFAULTS_MS[phase] || null;
+}
+
 /** Teacher phase transition: supports guided flow AND fast 1-click forceJump across any non-ARCHIVED step. */
 function mlSetPhase_(book, data) {
   var s = mlResolveTeacherSession_(book, data.sessionId);
@@ -1287,31 +1292,12 @@ function mlSetPhase_(book, data) {
       s.config.editUnlockedGroups = [];
     }
   }
+  // The teacher uses an external clock. Only an explicit legacy API request starts a cue.
+  var timerMs = data.startTimer === true ? mlPlannedDurationMs_(s, target) : null;
   s.config.timerPausedRemainingMs = null;
-  if (target === 'PRE_OPEN') {
-    s.phase_deadline = data.startTimer === false ? null : (now + s.pre_duration_ms);
-    s.config.timerDurationMs = data.startTimer === false ? null : s.pre_duration_ms;
-  } else if (target === 'POST_OPEN') {
-    s.phase_deadline = data.startTimer === false ? null : (now + s.post_duration_ms);
-    s.config.timerDurationMs = data.startTimer === false ? null : s.post_duration_ms;
-  } else if (target === 'GROUP_REGISTER' || target === 'GROUP_UPLOAD' || target === 'PEER_REVIEW') {
-    var actMs = ML_ACTIVITY_TIMER_DEFAULTS_MS[target];
-    s.phase_deadline = data.startTimer === false ? null : (now + actMs);
-    s.config.timerDurationMs = data.startTimer === false ? null : actMs;
-  } else if (target === 'B_PRACTICE') {
-    s.phase_deadline = data.startTimer === true ? (now + ML_ACTIVITY_TIMER_DEFAULTS_MS.B_PRACTICE) : null;
-    s.config.timerDurationMs = data.startTimer === true ? ML_ACTIVITY_TIMER_DEFAULTS_MS.B_PRACTICE : null;
-  } else if (target === 'PRE_CLOSED' || target === 'POST_CLOSED') {
-    s.phase_deadline = null;
-    s.config.timerDurationMs = null;
-  } else if (target === 'ARCHIVED') {
-    s.phase_deadline = null;
-    s.config.timerDurationMs = null;
-    s.archived_at = now;
-  } else {
-    s.phase_deadline = null;
-    s.config.timerDurationMs = null;
-  }
+  s.config.timerDurationMs = timerMs;
+  s.phase_deadline = timerMs ? now + timerMs : null;
+  if (target === 'ARCHIVED') s.archived_at = now;
 
   mlUpsertTabRow_(book, ML_TABS.sessions, ML_HEADERS.sessions, function (r) {
     return String(r.session_id) === s.session_id;
@@ -1383,13 +1369,8 @@ function mlUpdateSessionConfig_(book, data) {
   if (data.timerAction !== undefined) {
     var tNow = mlNow_();
     var act = String(data.timerAction || '').toLowerCase();
-    var isSoft = ML_SOFT_TIMED_PHASES.indexOf(eff) >= 0;
-    var isHardLive = (eff === 'PRE_OPEN' || eff === 'POST_OPEN');
-    var canTime = isSoft || isHardLive;
-    var defaultDurMs = eff === 'PRE_OPEN'
-      ? s.pre_duration_ms
-      : (eff === 'POST_OPEN' ? s.post_duration_ms : (ML_ACTIVITY_TIMER_DEFAULTS_MS[eff] || 180000));
-    if (!canTime) fail_('BAD_STATE');
+    var defaultDurMs = mlPlannedDurationMs_(s, eff);
+    if (!defaultDurMs) fail_('BAD_STATE');
 
     if (act === 'start') {
       var tMs = data.timerMs != null ? Number(data.timerMs) : defaultDurMs;
