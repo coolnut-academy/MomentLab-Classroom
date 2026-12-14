@@ -1162,7 +1162,7 @@ function mlCreateSession_(book, data) {
       maxGroupSize: room.maxGroupSize,
       splitPredictGate: Boolean(data.splitPredictGate),
       predictUnlocked: !Boolean(data.splitPredictGate),
-      optionalExtraReviews: false,
+      optionalExtraReviews: Boolean(openAll),
       projectorPostAggregate: false,
       projectorMode: 'STATUS',
       projectorRevealStep: 0,

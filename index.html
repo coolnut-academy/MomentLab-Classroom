@@ -2107,8 +2107,120 @@ body.ws-fs-open .toast { bottom: 18px; top: auto; z-index: 120; }
   color: var(--ink-heading);
 }
 
+/* Single-page All-Groups Peer Review Gallery (all 8/10 groups visible & ratable on 1 page) */
+.peer-gallery-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.peer-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+.peer-gallery-card {
+  background: var(--bg-subtle);
+  border: 1.5px solid var(--border-color);
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.peer-gallery-card.is-mine {
+  background: var(--bg-accent-soft);
+  border-color: var(--border-accent);
+}
+.peer-gallery-card.is-voted {
+  border-color: #16a34a;
+}
+.peer-gallery-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.peer-gallery-card-head strong {
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  color: var(--ink-heading);
+}
+.peer-gallery-inline-imgs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.peer-gallery-thumb {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 6px;
+  text-align: center;
+  min-height: 92px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.peer-gallery-thumb img {
+  width: 100%;
+  max-height: 150px;
+  object-fit: contain;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+.gallery-star-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.gallery-star-btn {
+  border: 1.5px solid var(--border-color);
+  background: var(--bg-surface);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 7px 6px;
+  min-height: 44px;
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+.gallery-star-btn .g-stars {
+  color: #f59e0b;
+  font-size: 0.96rem;
+  line-height: 1;
+}
+.gallery-star-btn.active {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+}
+.gallery-vote-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gallery-comment-input {
+  min-height: 58px;
+  font-size: 0.88rem;
+}
+
 /* Responsive Portrait Mobile (320 / 390) & Tablet (768) */
 @media (max-width: 960px) {
+  .peer-gallery-grid { grid-template-columns: 1fr; }
   .v2-hero { grid-template-columns: 1fr; gap: 18px; padding: 20px; }
   .room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .menu-grid { grid-template-columns: 1fr; }
@@ -4260,7 +4372,9 @@ let groupUi = {
   extraPeerImagesErrors: [null, null],
   extraReviewStars: 0,
   extraReviewComment: '',
-  pendingExtraReview: null
+  pendingExtraReview: null,
+  galleryDrafts: {},
+  galleryImages: {}
 };
 let postIdentityConfirmedFor = '';
 let submitting = false;
@@ -4338,7 +4452,9 @@ function resetGroupUi() {
     extraPeerImagesErrors: [null, null],
     extraReviewStars: 0,
     extraReviewComment: '',
-    pendingExtraReview: null
+    pendingExtraReview: null,
+    galleryDrafts: {},
+    galleryImages: {}
   };
 }
 
@@ -5558,12 +5674,124 @@ function renderGroupView() {
       </div>
     `;
   } else if (canReview) {
-    // Section 3: Peer Assessment (+ optional extra group voting when teacher enables it)
+    // Section 3: Peer Assessment — All-groups 1-page Gallery (in OPEN_ALL or optionalExtraReviews) OR legacy single-peer view
     const peer = gCtx.assignedPeer;
     const submittedRev = gCtx.mySubmittedReview;
+    const allGallery = Array.isArray(gCtx.allPeerGroups) ? gCtx.allPeerGroups : [];
     const extraTargets = gCtx.extraReviewTargets || [];
     const extraSelected = extraTargets.find(t => t.groupId === groupUi.extraTargetGroupId) || null;
     const extraSubmittedList = (gCtx.mySubmittedReviews || []).filter(r => !peer || r.toGroupId !== peer.targetGroupId);
+    if (allGallery.length > 0) {
+      const peerEntries = allGallery.filter(g => !g.isMine);
+      const votedCount = peerEntries.filter(g => Boolean(g.myReview)).length;
+      bodyHtml = `
+        <div class="card-box" style="max-width:1080px">
+          <div class="peer-gallery-head">
+            <div>
+              <h1>ประเมินผลงานทุกกลุ่ม & ให้ดาว (${esc(myGroup.groupId)})</h1>
+              <p>ดูผลงานใบงาน A ของทุกกลุ่มได้ในหน้าเดียว กด <strong>ดู 2 ใบงานเต็มจอ & ซูม</strong> แล้วกดให้ 1–3 ดาวพร้อมเหตุผลทางฟิสิกส์ส่งทีละกลุ่มได้เลย (กลุ่มละ 1 ครั้ง ไม่นับซ้ำ)</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <span class="pill ${votedCount === peerEntries.length && peerEntries.length > 0 ? 'done' : 'open'}">โหวตแล้ว ${votedCount} / ${peerEntries.length} กลุ่ม</span>
+              <button type="button" class="button" data-action="refresh">${icon('refresh')} รีเฟรชผลงานเพื่อน</button>
+            </div>
+          </div>
+
+          <div class="peer-gallery-grid" id="peerGalleryGrid">
+            ${allGallery.map(g => {
+              const gid = g.groupId;
+              const draft = (groupUi.galleryDrafts || {})[gid] || { stars: 0, comment: '', submitting: false };
+              const gImg = (groupUi.galleryImages || {})[gid] || null;
+              const hasImgs = Boolean(g.hasPage1 || g.hasPage2);
+              const statusPill = g.isMine
+                ? '<span class="pill open">กลุ่มของคุณ</span>'
+                : g.myReview
+                  ? `<span class="pill done">✓ โหวตแล้ว ${'★'.repeat(g.myReview.stars)}</span>`
+                  : g.uploadStatus === 'FINALIZED'
+                    ? '<span class="pill open">ส่งครบ 2 หน้า</span>'
+                    : hasImgs
+                      ? '<span class="pill warn">กำลังแนบภาพ</span>'
+                      : g.source === 'paper'
+                        ? '<span class="pill test">ใบงานกระดาษ</span>'
+                        : '<span class="pill locked">รอส่งภาพ</span>';
+              return `
+                <article class="peer-gallery-card ${g.isMine ? 'is-mine' : ''} ${g.myReview ? 'is-voted' : ''}" data-gallery-card="${esc(gid)}">
+                  <div class="peer-gallery-card-head">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <strong>กลุ่ม ${esc(gid)}</strong>
+                      ${g.isAssigned && !g.isMine ? '<span class="pill test">คู่หลัก</span>' : ''}
+                    </div>
+                    ${statusPill}
+                  </div>
+                  ${g.isMine ? `
+                    <p class="muted" style="font-size:0.86rem;margin:2px 0">นี่คือกลุ่มของคุณ (${g.uploadStatus === 'FINALIZED' ? 'ยืนยันส่งครบ 2 หน้าแล้ว' : 'ยังไม่ยืนยันส่งครบ 2 หน้า'}) · ไม่สามารถโหวตให้กลุ่มตนเองได้</p>
+                  ` : `
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                      ${hasImgs ? `
+                        <button type="button" class="button primary" data-gallery-split="${esc(gid)}" style="min-height:40px;padding:6px 12px;font-size:0.84rem">${icon('screen')} ดู 2 ใบงานเต็มจอ & ซูม</button>
+                        <button type="button" class="button" data-gallery-preview="${esc(gid)}" style="min-height:40px;padding:6px 10px;font-size:0.84rem">${icon('eye')} ${gImg?.openInline ? 'ซ่อนภาพ' : 'ดูภาพในการ์ด'}</button>
+                      ` : `<span class="muted" style="font-size:0.82rem">${g.source === 'paper' ? 'ใบงานกระดาษจริง — ให้ดาวและคอมเมนต์ด้านล่างได้เลย' : 'ยังไม่มีภาพออนไลน์ — ให้ดาวจากใบงานกระดาษด้านล่างได้'}</span>`}
+                    </div>
+                    ${hasImgs && gImg?.openInline ? `
+                      <div class="peer-gallery-inline-imgs">
+                        ${[0, 1].map(idx => `
+                          <div class="peer-gallery-thumb">
+                            <small class="muted">หน้า ${idx + 1}</small>
+                            ${gImg.urls?.[idx]
+                              ? `<img src="${gImg.urls[idx]}" alt="ผลงานกลุ่ม ${esc(gid)} หน้า ${idx + 1}" data-gallery-zoom="${esc(gid)}" data-gallery-zoom-page="${idx + 1}" title="แตะเพื่อซูมขยาย">`
+                              : gImg.loading
+                                ? '<span class="spinner"></span>'
+                                : `<span class="muted" style="font-size:0.75rem">${esc(gImg.errors?.[idx] || 'ไม่มีภาพ')}</span>`}
+                          </div>
+                        `).join('')}
+                      </div>
+                    ` : ''}
+                    ${g.myReview ? `
+                      <div class="receipt" style="margin:4px 0 0;padding:10px 12px;max-width:none;font-size:0.86rem">
+                        <strong>✓ ส่งดาวให้กลุ่ม ${esc(gid)} แล้ว</strong> · ${'★'.repeat(g.myReview.stars)}${'☆'.repeat(3 - g.myReview.stars)} (${g.myReview.stars} ดาว)<br>
+                        เหตุผล: ${esc(g.myReview.comment)}<br>
+                        <small class="muted">รหัสอ้างอิง: ${esc(g.myReview.receipt)}</small>
+                      </div>
+                    ` : `
+                      <form class="gallery-vote-form" data-gallery-vote-form="${esc(gid)}">
+                        <div class="gallery-star-row">
+                          ${[1, 2, 3].map(st => `
+                            <button type="button" class="gallery-star-btn ${draft.stars === st ? 'active' : ''}" data-gallery-star-group="${esc(gid)}" data-gallery-stars="${st}" ${draft.submitting ? 'disabled' : ''}>
+                              <span class="g-stars">${'★'.repeat(st)}</span>
+                              <span>${st} ดาว</span>
+                            </button>
+                          `).join('')}
+                        </div>
+                        <textarea class="field gallery-comment-input" data-gallery-comment="${esc(gid)}" rows="2" maxlength="300" placeholder="คอมเมนต์/เหตุผลทางฟิสิกส์ให้กลุ่ม ${esc(gid)}" ${draft.submitting ? 'disabled' : ''} required>${esc(draft.comment || '')}</textarea>
+                        <button type="submit" class="button primary" style="min-height:42px" ${draft.submitting ? 'disabled' : ''}>${icon('send')} ${draft.submitting ? 'กำลังส่ง...' : `ส่งดาวให้กลุ่ม ${esc(gid)}`}</button>
+                      </form>
+                    `}
+                  `}
+                </article>
+              `;
+            }).join('')}
+          </div>
+
+          ${isOpenAll && gCtx.receivedFeedback && votedCount > 0 ? `
+            <div style="margin-top:20px;padding-top:14px;border-top:1px dashed var(--border-color)">
+              <h3>ข้อเสนอแนะที่กลุ่ม ${esc(myGroup.groupId)} ได้รับจากเพื่อน (${gCtx.receivedFeedback.length} รายการ)</h3>
+              <p class="muted" style="font-size:0.85rem;margin:4px 0 10px">อ่านข้อเสนอแนะแล้วปรับปรุงใบงาน A บนกระดาษด้วยปากกาต่างสี (กด “รีเฟรชผลงานเพื่อน” หากเพื่อนเพิ่งส่ง)</p>
+              ${gCtx.receivedFeedback.length ? gCtx.receivedFeedback.map(item => `
+                <div class="feedback-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                    <strong>จากกลุ่ม ${esc(item.fromGroupId)}</strong>
+                    <span style="color:#b77b21;font-size:16px">${'★'.repeat(item.stars)}${'☆'.repeat(3 - item.stars)} (${item.stars} ดาว)</span>
+                  </div>
+                  <p style="margin-top:8px;color:var(--ink);font-size:14px">${esc(item.comment)}</p>
+                </div>
+              `).join('') : `<div class="inline-notice">ยังไม่มีกลุ่มเพื่อนส่งข้อเสนอแนะให้กลุ่ม ${esc(myGroup.groupId)} ในขณะนี้</div>`}
+            </div>
+          ` : ''}
+
+          <div class="btn-row" style="margin-top:18px"><button class="button" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button></div>
+        </div>
+      `;
+    } else {
     bodyHtml = `
       <div class="card-box" style="max-width:860px">
         <h1>ประเมินผลงานกลุ่มเพื่อน (${esc(myGroup.groupId)} → ${esc(peer?.targetGroupId || '—')})</h1>
@@ -5700,6 +5928,7 @@ function renderGroupView() {
         `}
       </div>
     `;
+    }
   } else if (canSeeFeedback) {
     // Section 4: Feedback received + Paper A revision instructions
     const fb = gCtx.receivedFeedback || [];
@@ -5727,25 +5956,36 @@ function renderGroupView() {
   let peerSplitOverlayHtml = '';
   if (canReview && groupUi.peerSplitOpen) {
     const assigned = gCtx.assignedPeer;
+    const allGallery = Array.isArray(gCtx.allPeerGroups) ? gCtx.allPeerGroups : [];
     const extraList = gCtx.optionalExtraReviews ? (gCtx.extraReviewTargets || []) : [];
     const splitGid = String(groupUi.peerSplitGroupId || assigned?.targetGroupId || '').toUpperCase();
     const isAssignedSplit = Boolean(assigned && splitGid === assigned.targetGroupId);
     const sid = studentClaim?.sessionId || '';
-    const imgs = isAssignedSplit
-      ? groupUi.peerImages
-      : (splitGid === groupUi.extraTargetGroupId
-          ? groupUi.extraPeerImages
-          : [groupImageCache.get(`${sid}:${splitGid}:p1:latest`) || null, groupImageCache.get(`${sid}:${splitGid}:p2:latest`) || null]);
-    const isLoadingSplit = isAssignedSplit ? groupUi.peerImagesLoading : groupUi.extraPeerImagesLoading;
-    const errsSplit = isAssignedSplit ? groupUi.peerImagesErrors : groupUi.extraPeerImagesErrors;
+    const gEntry = (groupUi.galleryImages || {})[splitGid] || null;
+    const imgs = gEntry?.urls
+      ? gEntry.urls
+      : isAssignedSplit
+        ? groupUi.peerImages
+        : (splitGid === groupUi.extraTargetGroupId
+            ? groupUi.extraPeerImages
+            : [groupImageCache.get(`${sid}:${splitGid}:p1:latest`) || null, groupImageCache.get(`${sid}:${splitGid}:p2:latest`) || null]);
+    const isLoadingSplit = gEntry ? Boolean(gEntry.loading) : (isAssignedSplit ? groupUi.peerImagesLoading : groupUi.extraPeerImagesLoading);
+    const errsSplit = gEntry ? (gEntry.errors || [null, null]) : (isAssignedSplit ? groupUi.peerImagesErrors : groupUi.extraPeerImagesErrors);
     const scale = Math.max(1, Math.min(2.5, Number(groupUi.peerSplitScale) || 1));
     const switcherGroups = [];
-    if (assigned) switcherGroups.push({ groupId: assigned.targetGroupId, hasAny: Boolean(assigned.hasPage1 || assigned.hasPage2), primary: true });
-    extraList.forEach(t => {
-      if (!switcherGroups.some(x => x.groupId === t.groupId)) {
-        switcherGroups.push({ groupId: t.groupId, hasAny: Boolean(t.hasPage1 || t.hasPage2), primary: false });
-      }
-    });
+    if (allGallery.length > 0) {
+      allGallery.forEach(g => {
+        if (g.isMine) return;
+        switcherGroups.push({ groupId: g.groupId, hasAny: Boolean(g.hasPage1 || g.hasPage2), primary: Boolean(g.isAssigned), voted: Boolean(g.myReview) });
+      });
+    } else {
+      if (assigned) switcherGroups.push({ groupId: assigned.targetGroupId, hasAny: Boolean(assigned.hasPage1 || assigned.hasPage2), primary: true, voted: false });
+      extraList.forEach(t => {
+        if (!switcherGroups.some(x => x.groupId === t.groupId)) {
+          switcherGroups.push({ groupId: t.groupId, hasAny: Boolean(t.hasPage1 || t.hasPage2), primary: false, voted: false });
+        }
+      });
+    }
     peerSplitOverlayHtml = `
       <div class="ws-fullscreen-overlay" id="peerSplitOverlay">
         <div class="ws-fs-bar">
@@ -5753,7 +5993,7 @@ function renderGroupView() {
             <span class="pill open" style="font-size:0.9rem;padding:5px 12px">ผลงานกลุ่ม ${esc(splitGid)} (2 หน้าเต็มจอ)</span>
             ${switcherGroups.length > 1 ? `
               <div class="ws-fs-switcher">
-                ${switcherGroups.map(g => `<button type="button" class="ws-switch-chip ${splitGid === g.groupId ? 'active' : ''}" data-peer-split-switch="${esc(g.groupId)}" ${!g.hasAny ? 'disabled' : ''}>${esc(g.groupId)}${g.primary ? ' ★คู่หลัก' : ''}</button>`).join('')}
+                ${switcherGroups.map(g => `<button type="button" class="ws-switch-chip ${splitGid === g.groupId ? 'active' : ''}" data-peer-split-switch="${esc(g.groupId)}" ${!g.hasAny ? 'disabled' : ''}>${esc(g.groupId)}${g.voted ? ' ✓' : g.primary ? ' ★' : ''}</button>`).join('')}
               </div>
             ` : ''}
           </div>
@@ -7145,8 +7385,53 @@ async function loadStudentPeerImages(gid, isExtra = false, forceReload = false, 
   }
 }
 
+async function loadGalleryPeerImages(gid, forceReload = false, toggleInline = false) {
+  if (!studentClaim || !gid) return;
+  const cleanGid = String(gid).toUpperCase();
+  const sid = studentClaim.sessionId;
+  const cur = groupUi.galleryImages[cleanGid] || { urls: [null, null], loading: false, errors: [null, null], openInline: false };
+  if (toggleInline) {
+    cur.openInline = !cur.openInline;
+    groupUi.galleryImages[cleanGid] = cur;
+    if (!cur.openInline) { render(); return; }
+  }
+  if (!forceReload && (cur.urls?.[0] || cur.urls?.[1])) {
+    groupUi.galleryImages[cleanGid] = cur;
+    render();
+    return;
+  }
+  cur.loading = true;
+  cur.errors = [null, null];
+  groupUi.galleryImages[cleanGid] = cur;
+  render();
+  try {
+    const res = await fetchGroupTwoPages({
+      sessionId: sid,
+      studentId: studentClaim.studentId,
+      claimToken: studentClaim.claimToken,
+      groupId: cleanGid,
+      asTeacher: false,
+      forceReload
+    });
+    if (!studentClaim || studentClaim.sessionId !== sid) return;
+    cur.urls = [res.page1, res.page2];
+    cur.errors = res.errors || [null, null];
+    cur.loading = false;
+    groupUi.galleryImages[cleanGid] = cur;
+    if (cleanGid === studentSnap?.group?.assignedPeer?.targetGroupId) {
+      groupUi.peerImages = [res.page1, res.page2];
+      groupUi.peerImagesErrors = res.errors || [null, null];
+    }
+  } finally {
+    cur.loading = false;
+    render();
+  }
+}
+
 function maybeAutoLoadPeerImages() {
   if (view !== 'group' || !studentClaim || !studentSnap?.group) return;
+  // In All-Groups Gallery mode (OPEN_ALL / optionalExtraReviews), load images on demand so 39 students don't flood Drive at once!
+  if (Array.isArray(studentSnap.group.allPeerGroups) && studentSnap.group.allPeerGroups.length > 0) return;
   const phase = effectiveStudentPhase(studentSnap.session);
   const myGrp = studentSnap.group.myGroup;
   const inOpenAllReview = phase === 'OPEN_ALL' && Boolean(myGrp) && (groupUi.openAllTab || (myGrp.uploadStatus === 'FINALIZED' ? 'review' : 'upload')) === 'review';
@@ -7236,6 +7521,57 @@ function bindDynamicForms() {
       }
     };
   }
+
+  document.querySelectorAll('[data-gallery-comment]').forEach(el => {
+    const gid = el.dataset.galleryComment;
+    el.oninput = () => {
+      groupUi.galleryDrafts[gid] ||= { stars: 0, comment: '', pending: null, submitting: false };
+      groupUi.galleryDrafts[gid].comment = el.value;
+    };
+  });
+  document.querySelectorAll('[data-gallery-vote-form]').forEach(form => {
+    const gid = form.dataset.galleryVoteForm;
+    form.onsubmit = async e => {
+      e.preventDefault();
+      groupUi.galleryDrafts[gid] ||= { stars: 0, comment: '', pending: null, submitting: false };
+      const draft = groupUi.galleryDrafts[gid];
+      if (draft.submitting) return;
+      const comment = (draft.comment || '').trim();
+      if (!draft.stars || comment.length < 3) {
+        notify('กรุณาเลือก 1–3 ดาว และพิมพ์เหตุผลทางฟิสิกส์อย่างน้อย 3 ตัวอักษร', true);
+        return;
+      }
+      draft.pending ||= {
+        submissionKey: uuid(),
+        toGroupId: gid,
+        stars: draft.stars,
+        comment
+      };
+      draft.submitting = true;
+      render();
+      try {
+        await rpcRetryBusy('v2_submitReview', {
+          sessionId: studentClaim.sessionId,
+          studentId: studentClaim.studentId,
+          claimToken: studentClaim.claimToken,
+          ...draft.pending
+        });
+        delete groupUi.galleryDrafts[gid];
+        notify(`ส่งดาวให้กลุ่ม ${gid} เรียบร้อยแล้ว`);
+        await refresh(true);
+      } catch (err) {
+        if (err?.code === 'DUPLICATE_REVIEW') {
+          delete groupUi.galleryDrafts[gid];
+          notify(`กลุ่มของคุณส่งดาวให้กลุ่ม ${gid} ไปแล้ว (ระบบป้องกันการกดซ้ำ)`, true);
+          await refresh(true);
+        } else {
+          draft.submitting = false;
+          notify(err.message, true);
+          render();
+        }
+      }
+    };
+  });
 
   const revForm = $('#peerReviewForm');
   if (revForm) {
@@ -7952,6 +8288,7 @@ async function refresh(force = false, opts = {}) {
           studentSnap?.group?.myGroup?.pagesUploaded, studentSnap?.group?.myGroup?.pageMeta?.map(m => m?.fileId || ''),
           studentSnap?.group?.myGroup?.canEditUpload, studentSnap?.group?.myGroup?.teacherDeletedPage, studentSnap?.group?.assignedPeer?.uploadStatus,
           studentSnap?.group?.assignedPeer?.updatedAt, studentSnap?.group?.mySubmittedReviews?.length,
+          studentSnap?.group?.allPeerGroups?.map(g => `${g.groupId}:${g.uploadStatus}:${g.myReview?.receipt || ''}`).join(','),
           studentSnap?.group?.optionalExtraReviews, studentSnap?.group?.receivedFeedback?.length
         ]);
         if (force || stamp !== lastRenderedStamp) {
@@ -8220,6 +8557,46 @@ document.addEventListener('click', async e => {
     return;
   }
 
+  const gallerySplitBtn = e.target.closest('[data-gallery-split]');
+  if (gallerySplitBtn && studentClaim) {
+    const gid = String(gallerySplitBtn.dataset.gallerySplit || '').toUpperCase();
+    groupUi.peerSplitOpen = true;
+    groupUi.peerSplitGroupId = gid;
+    groupUi.peerSplitScale = 1;
+    wsZoomState = null;
+    render();
+    loadGalleryPeerImages(gid, false, false);
+    return;
+  }
+  const galleryPreviewBtn = e.target.closest('[data-gallery-preview]');
+  if (galleryPreviewBtn && studentClaim) {
+    const gid = String(galleryPreviewBtn.dataset.galleryPreview || '').toUpperCase();
+    loadGalleryPeerImages(gid, false, true);
+    return;
+  }
+  const galleryZoomBtn = e.target.closest('[data-gallery-zoom]');
+  if (galleryZoomBtn) {
+    const gid = String(galleryZoomBtn.dataset.galleryZoom || '').toUpperCase();
+    const pg = Number(galleryZoomBtn.dataset.galleryZoomPage || 1);
+    const src = groupUi.galleryImages[gid]?.urls?.[pg - 1];
+    if (src) openZoomModal(`ผลงานกลุ่ม ${esc(gid)} · หน้า ${pg}`, src);
+    return;
+  }
+  const galleryStarBtn = e.target.closest('[data-gallery-star-group]');
+  if (galleryStarBtn) {
+    const gid = String(galleryStarBtn.dataset.galleryStarGroup || '').toUpperCase();
+    const st = Number(galleryStarBtn.dataset.galleryStars);
+    groupUi.galleryDrafts[gid] ||= { stars: 0, comment: '', pending: null, submitting: false };
+    groupUi.galleryDrafts[gid].stars = st;
+    const row = galleryStarBtn.closest('.gallery-star-row');
+    if (row) {
+      row.querySelectorAll('[data-gallery-stars]').forEach(btnEl => {
+        btnEl.classList.toggle('active', Number(btnEl.dataset.galleryStars) === st);
+      });
+    }
+    return;
+  }
+
   // Student optional extra peer review controls (auto-loads images using cache!)
   const pickExtraPeer = e.target.closest('[data-pick-extra-peer]');
   if (pickExtraPeer) {
@@ -8254,18 +8631,24 @@ document.addEventListener('click', async e => {
   const peerSplitSwitchBtn = e.target.closest('[data-peer-split-switch]');
   if (peerSplitSwitchBtn && groupUi.peerSplitOpen) {
     const gid = String(peerSplitSwitchBtn.dataset.peerSplitSwitch || '').toUpperCase();
+    const hasGallery = Array.isArray(studentSnap?.group?.allPeerGroups) && studentSnap.group.allPeerGroups.length > 0;
     const assignedGid = studentSnap?.group?.assignedPeer?.targetGroupId || '';
     groupUi.peerSplitGroupId = gid;
     groupUi.peerSplitScale = 1;
     wsZoomState = null;
-    const isAssigned = gid === assignedGid;
-    if (!isAssigned) {
-      groupUi.extraTargetGroupId = gid;
-      groupUi.extraPeerImages = [null, null];
-      groupUi.extraPeerImagesLoadedFor = '';
+    if (hasGallery) {
+      render();
+      loadGalleryPeerImages(gid, false, false);
+    } else {
+      const isAssigned = gid === assignedGid;
+      if (!isAssigned) {
+        groupUi.extraTargetGroupId = gid;
+        groupUi.extraPeerImages = [null, null];
+        groupUi.extraPeerImagesLoadedFor = '';
+      }
+      render();
+      loadStudentPeerImages(gid, !isAssigned, false);
     }
-    render();
-    loadStudentPeerImages(gid, !isAssigned, false);
     return;
   }
   const peerSplitZoomBtn = e.target.closest('[data-peer-split-zoom]');
@@ -8273,7 +8656,7 @@ document.addEventListener('click', async e => {
     const pg = Number(peerSplitZoomBtn.dataset.peerSplitZoom);
     const splitGid = String(groupUi.peerSplitGroupId || studentSnap?.group?.assignedPeer?.targetGroupId || '').toUpperCase();
     const isAssigned = splitGid === (studentSnap?.group?.assignedPeer?.targetGroupId || '');
-    const src = isAssigned ? groupUi.peerImages[pg - 1] : groupUi.extraPeerImages[pg - 1];
+    const src = groupUi.galleryImages[splitGid]?.urls?.[pg - 1] || (isAssigned ? groupUi.peerImages[pg - 1] : groupUi.extraPeerImages[pg - 1]);
     if (src) {
       wsZoomState = {
         title: `ผลงานกลุ่ม ${splitGid} · ใบงาน A หน้า ${pg}`,
@@ -9014,8 +9397,12 @@ document.addEventListener('click', async e => {
     else if (action === 'refreshPeerSplit') {
       const splitGid = String(groupUi.peerSplitGroupId || studentSnap?.group?.assignedPeer?.targetGroupId || '').toUpperCase();
       if (!splitGid) return;
-      const isAssigned = splitGid === (studentSnap?.group?.assignedPeer?.targetGroupId || '');
-      await loadStudentPeerImages(splitGid, !isAssigned, true);
+      if (Array.isArray(studentSnap?.group?.allPeerGroups) && studentSnap.group.allPeerGroups.length > 0) {
+        await loadGalleryPeerImages(splitGid, true, false);
+      } else {
+        const isAssigned = splitGid === (studentSnap?.group?.assignedPeer?.targetGroupId || '');
+        await loadStudentPeerImages(splitGid, !isAssigned, true);
+      }
     }
     else if (action === 'loadPeerImages') {
       const peer = studentSnap.group?.assignedPeer;

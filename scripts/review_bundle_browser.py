@@ -374,28 +374,39 @@ def main():
             s_page.wait_for_timeout(450)
             s_page.locator('[data-action="finalizeGroupUpload"]').click()
 
-            # 7. Peer Review (G01 -> G02) directly in OPEN_ALL + Student Fullscreen 2-page zoom + Star voting!
+            # 7. Peer Review Gallery (all 8 groups visible & ratable on ONE page!) + Fullscreen 2-page zoom + Multi-group voting!
             t_page.locator('#activity2Control [data-action="refreshBoard"]').click()
-            s_page.locator('[data-action="openPeerSplit"]').wait_for()
-            s_page.locator('button[data-zoom-peer="1"]').wait_for()
-            # Test student 2-page fullscreen split & zoom
-            s_page.locator('[data-action="openPeerSplit"]').click()
+            s_page.locator('#peerGalleryGrid').wait_for()
+            assert s_page.locator('#peerGalleryGrid .peer-gallery-card').count() == 8, 'Expected all 8 groups on 1 page'
+            # Open fullscreen 2-page split viewer directly from G02 card
+            s_page.locator('[data-gallery-split="G02"]').click()
             s_page.locator('#peerSplitOverlay').wait_for()
+            s_page.locator('#peerSplitOverlay .ws-split-pane img').first.wait_for()
             s_page.locator('#peerSplitOverlay [data-peer-split-scale="1.5"]').click()
             s_page.locator('#peerSplitOverlay [data-action="closePeerSplit"]').click()
             s_page.locator('#peerSplitOverlay').wait_for(state='detached')
-            # Test student interactive zoom modal on peer worksheet!
-            s_page.locator('button[data-zoom-peer="1"]').click()
+            # Test inline card preview + zoom modal on G02
+            s_page.locator('[data-gallery-preview="G02"]').click()
+            s_page.locator('[data-gallery-zoom="G02"][data-gallery-zoom-page="1"]').wait_for()
+            s_page.locator('[data-gallery-zoom="G02"][data-gallery-zoom-page="1"]').click()
             s_page.locator('#modalZoomFrame').wait_for()
             s_page.locator('[data-modal-zoom-scale="1.5"]').click()
             assert s_page.locator('#modalZoomLabel').inner_text().strip() == '150%'
             s_page.locator('#modal [data-action="dismiss"]').first.click()
-            s_page.locator('[data-pick-stars="3"]').click()
-            s_page.locator('#reviewComment').fill('วิธีคำนวณสมดุลโมเมนต์และเหตุผลครบถ้วนชัดเจน')
+            # Rate G02 (3 stars) right on G02's card
+            s_page.locator('[data-gallery-star-group="G02"][data-gallery-stars="3"]').click()
+            s_page.locator('[data-gallery-comment="G02"]').fill('วิธีคำนวณสมดุลโมเมนต์และเหตุผลครบถ้วนชัดเจน')
             s_page.screenshot(path=str(ARTIFACTS / 'v2-student-peer-review-390.png'), full_page=True)
-            s_page.locator('#submitReviewBtn').click()
-            s_page.locator('.receipt').wait_for()
-            assert 'REV-' in s_page.locator('.receipt').inner_text()
+            s_page.locator('[data-gallery-vote-form="G02"] button[type="submit"]').click()
+            s_page.locator('[data-gallery-card="G02"] .receipt').wait_for()
+            assert 'REV-' in s_page.locator('[data-gallery-card="G02"] .receipt').inner_text()
+            # Rate a SECOND group (G03, 2 stars) right on the SAME page!
+            s_page.locator('[data-gallery-star-group="G03"][data-gallery-stars="2"]').click()
+            s_page.locator('[data-gallery-comment="G03"]').fill('อธิบายทิศการหมุนและระยะแขนโมเมนต์เข้าใจง่าย')
+            s_page.locator('[data-gallery-vote-form="G03"] button[type="submit"]').click()
+            s_page.locator('[data-gallery-card="G03"] .receipt').wait_for()
+            assert 'REV-' in s_page.locator('[data-gallery-card="G03"] .receipt').inner_text()
+            assert 'โหวตแล้ว 2 / 7 กลุ่ม' in s_page.locator('.peer-gallery-head').inner_text()
 
             # Teacher refreshes 8-Team Live Aura Board (.aura-leader & bright yellow stars on G02!) & Modal Zoom + Fullscreen 2-Page Split!
             t_page.locator('#activity2Control [data-action="refreshBoard"]').click()

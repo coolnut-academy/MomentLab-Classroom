@@ -368,7 +368,11 @@ test('OPEN_ALL mode: immediate Drive subfolder (room+date+time+round), all 3 act
   assert.equal(foldersAfterUpload.length, 1);
   assert.equal([...h.drive.files.values()].every(f => f.folder.id === subfolders1[0].id), true);
 
-  // G01 views G02's 2 pages and submits peer review during OPEN_ALL
+  // G01 sees ALL 4 groups in allPeerGroups, views G02's 2 pages, and can rate BOTH G02 and G03 (never self, never duplicate)!
+  const g1Snap = h.ok('v2_studentSnapshot', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken, menu: 'group'
+  });
+  assert.equal(g1Snap.group.allPeerGroups.length, 4, 'OPEN_ALL must expose all groups in allPeerGroups');
   const peerImgs = h.ok('v2_getGroupImage', {
     sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken,
     groupId: 'G02', page: 'both'
@@ -381,6 +385,27 @@ test('OPEN_ALL mode: immediate Drive subfolder (room+date+time+round), all 3 act
   });
   assert.equal(rev.accepted, true);
   assert.match(rev.receipt, /^REV-/);
+  const rev2 = h.ok('v2_submitReview', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken,
+    toGroupId: 'G03', stars: 2, comment: 'วาดแผนภาพแรงและทิศการหมุนชัดเจนดี',
+    submissionKey: 'openall-rev-g01-g03'
+  });
+  assert.equal(rev2.accepted, true);
+  assert.match(rev2.receipt, /^REV-/);
+  const selfRev = h.api('v2_submitReview', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken,
+    toGroupId: 'G01', stars: 3, comment: 'ลองโหวตให้ตัวเอง',
+    submissionKey: 'openall-rev-g01-self'
+  });
+  assert.equal(selfRev.ok, false);
+  assert.equal(selfRev.code, 'SELF_REVIEW_DENIED');
+  const dupRev = h.api('v2_submitReview', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken,
+    toGroupId: 'G02', stars: 1, comment: 'ลองโหวตซ้ำกลุ่มเดิม',
+    submissionKey: 'openall-rev-g01-g02-dup'
+  });
+  assert.equal(dupRev.ok, false);
+  assert.equal(dupRev.code, 'DUPLICATE_REVIEW');
 
   // 3) Postcheck confirmation gate: menu='identity' MUST NOT start Postcheck timer; menu='post' starts 4-min timer
   const preConfirmSnap = h.ok('v2_studentSnapshot', {
@@ -415,5 +440,5 @@ test('OPEN_ALL mode: immediate Drive subfolder (room+date+time+round), all 3 act
   assert.equal(dash1.session.phase, 'ARCHIVED');
   assert.equal(dash1.counts.preDigitalCount, 1);
   assert.equal(dash1.counts.postDigitalCount, 1);
-  assert.equal(dash1.counts.reviewsSubmitted, 1);
+  assert.equal(dash1.counts.reviewsSubmitted, 2);
 });

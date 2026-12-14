@@ -647,14 +647,33 @@ function mlStudentGroupContext_(book, s, studentId, eff) {
     })[0] || null;
   }
 
-  if (myGroup && Boolean(s.config.optionalExtraReviews) && (eff === 'PEER_REVIEW' || eff === 'OPEN_ALL')) {
-    var reviewedIds = {};
-    mySubmittedReviews.forEach(function (r) { reviewedIds[r.toGroupId] = true; });
+  var allowAllPeers = Boolean(s.config.optionalExtraReviews) || eff === 'OPEN_ALL';
+  var myReviewsByTo = {};
+  mySubmittedReviews.forEach(function (r) { myReviewsByTo[r.toGroupId] = r; });
+
+  var allPeerGroups = [];
+  if (myGroup && allowAllPeers && (eff === 'PEER_REVIEW' || eff === 'OPEN_ALL')) {
+    allPeerGroups = grpRows.map(function (g) {
+      return {
+        groupId: g.group_id,
+        groupNo: g.group_no,
+        isMine: g.group_id === myGroup.group_id,
+        isAssigned: g.group_id === myGroup.target_group_id,
+        memberCount: g.member_ids.length,
+        uploadStatus: g.upload_status,
+        hasPage1: Boolean(g.pre_revision_file_ids[0]),
+        hasPage2: Boolean(g.pre_revision_file_ids[1]),
+        source: g.source,
+        uploadedAt: g.uploaded_at,
+        updatedAt: g.updated_at,
+        myReview: myReviewsByTo[g.group_id] || null
+      };
+    });
     extraReviewTargets = grpRows
       .filter(function (g) {
         if (g.group_id === myGroup.group_id) return false;
         if (g.group_id === myGroup.target_group_id) return false;
-        if (reviewedIds[g.group_id]) return false;
+        if (myReviewsByTo[g.group_id]) return false;
         return Boolean(g.pre_revision_file_ids[0] || g.pre_revision_file_ids[1] || g.source === 'paper' || g.member_ids.length);
       })
       .map(function (g) {
@@ -669,8 +688,8 @@ function mlStudentGroupContext_(book, s, studentId, eff) {
       });
   }
 
-  // Feedback visible to receiving group after peer review closes, or in OPEN_ALL once this group submits its own review
-  if (myGroup && (['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0 || (eff === 'OPEN_ALL' && Boolean(mySubmittedReview)))) {
+  // Feedback visible to receiving group after peer review closes, or in OPEN_ALL once this group submits at least 1 review
+  if (myGroup && (['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0 || (eff === 'OPEN_ALL' && mySubmittedReviews.length > 0))) {
     receivedFeedback = revRows
       .filter(function (r) { return String(r.to_group_id) === myGroup.group_id && String(r.status) === 'SUBMITTED'; })
       .map(function (r) {
@@ -688,8 +707,9 @@ function mlStudentGroupContext_(book, s, studentId, eff) {
   return {
     minGroupSize: s.config.minGroupSize || 3,
     maxGroupSize: s.config.maxGroupSize || 4,
-    optionalExtraReviews: Boolean(s.config.optionalExtraReviews),
+    optionalExtraReviews: allowAllPeers,
     slots: slots,
+    allPeerGroups: allPeerGroups,
     myGroup: myGroup ? {
       groupId: myGroup.group_id,
       groupNo: myGroup.group_no,
@@ -1400,7 +1420,7 @@ function mlGetGroupImage_(book, data, isTeacher) {
     if (!myGroup) fail_('ACCESS_DENIED');
     var isOwn = myGroup.group_id === groupId;
     var isAssignedPeer = myGroup.target_group_id === groupId && ['OPEN_ALL', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0;
-    var isOptionalPeer = Boolean(s.config.optionalExtraReviews) && (eff === 'PEER_REVIEW' || eff === 'OPEN_ALL');
+    var isOptionalPeer = (Boolean(s.config.optionalExtraReviews) || eff === 'OPEN_ALL') && (eff === 'PEER_REVIEW' || eff === 'OPEN_ALL');
     if (!isOwn && !isAssignedPeer && !isOptionalPeer) fail_('ACCESS_DENIED');
     if (kind === 'revision' && !isOwn) fail_('ACCESS_DENIED');
   }
@@ -1479,8 +1499,10 @@ function mlSubmitReview_(book, data) {
   if (!toGroup) fail_('INVALID_GROUP');
   if (toGroup.group_id === fromGroup.group_id) fail_('SELF_REVIEW_DENIED');
 
+  var revEff = mlEffectivePhase_(s);
+  var allowAllPeers = Boolean(s.config.optionalExtraReviews) || revEff === 'OPEN_ALL';
   var isAssigned = fromGroup.target_group_id === toGroup.group_id;
-  if (!isAssigned && !s.config.optionalExtraReviews) fail_('REVIEW_NOT_ASSIGNED');
+  if (!isAssigned && !allowAllPeers) fail_('REVIEW_NOT_ASSIGNED');
 
   var stars = Number(data.stars);
   if (!Number.isInteger(stars) || stars < 1 || stars > 3) fail_('INVALID_REVIEW');
@@ -1519,13 +1541,12 @@ function mlSubmitReview_(book, data) {
     fail_('DUPLICATE_REVIEW');
   }
   // Strict single-vote lock per group when optionalExtraReviews is OFF (prevents double-voting even after peer remap!)
-  if (!s.config.optionalExtraReviews && existingAnyFromGroup) {
+  if (!allowAllPeers && existingAnyFromGroup) {
     fail_('DUPLICATE_REVIEW');
   }
 
   var active = mlGetActiveSession_(book);
   if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
-  var revEff = mlEffectivePhase_(s);
   if (revEff !== 'PEER_REVIEW' && revEff !== 'OPEN_ALL') fail_('NOT_OPEN');
 
   var now = mlNow_();
