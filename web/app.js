@@ -42,6 +42,7 @@ let groupUi = {
   peerSplitOpen: false,
   peerSplitGroupId: '',
   peerSplitScale: 1,
+  openAllTab: '',
   reviewStars: 0,
   reviewComment: '',
   pendingReview: null,
@@ -119,6 +120,7 @@ function resetGroupUi() {
     peerSplitOpen: false,
     peerSplitGroupId: '',
     peerSplitScale: 1,
+    openAllTab: '',
     reviewStars: 0,
     reviewComment: '',
     pendingReview: null,
@@ -609,6 +611,13 @@ function applyStudentSnapshot(snap) {
     persistDraft(kind, d);
     if (Object.keys(changes).length) queueDraftSave(kind, d, 0);
   }
+  const prevUp = previous?.group?.myGroup?.uploadStatus;
+  const nextGrp = snap.group?.myGroup;
+  if (snap.session?.phase === 'OPEN_ALL' && nextGrp) {
+    if (nextGrp.teacherDeletedPage || (prevUp === 'FINALIZED' && nextGrp.uploadStatus !== 'FINALIZED')) {
+      groupUi.openAllTab = 'upload';
+    }
+  }
   syncGroupPreviewCache(snap.group?.myGroup);
 }
 
@@ -805,14 +814,15 @@ function renderRoomMenuView() {
 
   const preDone = Boolean(hasSnap && studentSnap.preReceipt);
   const postDone = Boolean(hasSnap && studentSnap.postReceipt);
+  const isOpenAll = phase === 'OPEN_ALL';
 
   const prePrep = Boolean(active && phase === 'PREP');
-  const preOpen = phase === 'PRE_OPEN' || Boolean(hasSnap && studentSnap.preInProgress);
+  const preOpen = phase === 'PRE_OPEN' || isOpenAll || Boolean(hasSnap && studentSnap.preInProgress);
   const preAccessible = preOpen || preDone || prePrep;
-  const groupPhases = ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS'];
+  const groupPhases = ['OPEN_ALL', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS'];
   const groupOpen = Boolean(active && groupPhases.includes(phase));
   const groupViewable = Boolean(active && ['B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase) && hasSnap && studentSnap.group?.myGroup);
-  const postOpen = phase === 'POST_OPEN' || Boolean(hasSnap && studentSnap.postInProgress);
+  const postOpen = phase === 'POST_OPEN' || isOpenAll || Boolean(hasSnap && studentSnap.postInProgress);
   const postPrep = Boolean(active && phase === 'B_PRACTICE');
   const postAccessible = postOpen || postPrep || postDone;
 
@@ -827,6 +837,7 @@ function renderRoomMenuView() {
           : '<span class="pill locked">ยังไม่เปิด</span>';
 
   const groupSub = !active ? 'ยังไม่เปิด' :
+    phase === 'OPEN_ALL' ? 'ลงกลุ่ม · อัปโหลด · โหวตดาว' :
     phase === 'GROUP_REGISTER' ? 'ลงทะเบียนและทำใบงาน A' :
     phase === 'GROUP_UPLOAD' ? 'แนบภาพใบงาน A' :
     phase === 'PEER_REVIEW' ? 'เปิดประเมินเพื่อน & โหวตดาว' :
@@ -855,7 +866,7 @@ function renderRoomMenuView() {
         <button class="button" data-action="goRooms">${icon('back')} เปลี่ยนห้องเรียน</button>
       </div>
       <div class="actions">
-        ${active ? purposeBadge(active.purpose) : ''}
+        ${active && active.purpose !== 'REAL' ? purposeBadge(active.purpose) : ''}
         <span class="pill ${active ? 'open' : 'locked'}">${esc(selectedRoom)} · ${active ? esc(ML_PHASE_META[phase]?.short || phase) : 'ยังไม่เปิดรอบ'}</span>
         ${btn('อัปเดตสถานะ', 'refresh', '', 'refresh')}
       </div>
@@ -1024,7 +1035,7 @@ function renderPreView() {
 
   if (phase === 'PREP' && !studentSnap.preQuiz) return renderQuizWaiting(st, false);
 
-  if (!studentSnap.preQuiz && phase !== 'PRE_OPEN' && !preDraft.pending) {
+  if (!studentSnap.preQuiz && phase !== 'PRE_OPEN' && phase !== 'OPEN_ALL' && !preDraft.pending) {
     return `
       <section class="stage">
         <div class="ready-orbit">${icon('clock')}</div>
@@ -1126,10 +1137,14 @@ function renderGroupView() {
   }
 
   const myGroup = gCtx.myGroup;
-  const canRegister = ['GROUP_REGISTER', 'GROUP_UPLOAD'].includes(phase) && (!myGroup || myGroup.uploadStatus !== 'FINALIZED');
-  const teacherUnlockedEdit = phase !== 'GROUP_UPLOAD' && phase !== 'ARCHIVED' && Boolean(myGroup?.canEditUpload) && myGroup?.uploadStatus !== 'FINALIZED';
-  const canUpload = (phase === 'GROUP_UPLOAD' && Boolean(myGroup)) || teacherUnlockedEdit;
-  const canReview = phase === 'PEER_REVIEW' && Boolean(myGroup) && !teacherUnlockedEdit;
+  const isOpenAll = phase === 'OPEN_ALL';
+  const openAllTab = isOpenAll && myGroup
+    ? (myGroup.teacherDeletedPage ? 'upload' : (groupUi.openAllTab || (myGroup.uploadStatus === 'FINALIZED' ? 'review' : 'upload')))
+    : '';
+  const canRegister = ['OPEN_ALL', 'GROUP_REGISTER', 'GROUP_UPLOAD'].includes(phase) && (!myGroup || myGroup.uploadStatus !== 'FINALIZED');
+  const teacherUnlockedEdit = phase !== 'GROUP_UPLOAD' && phase !== 'OPEN_ALL' && phase !== 'ARCHIVED' && Boolean(myGroup?.canEditUpload) && myGroup?.uploadStatus !== 'FINALIZED';
+  const canUpload = ((phase === 'GROUP_UPLOAD' || (isOpenAll && openAllTab === 'upload')) && Boolean(myGroup)) || teacherUnlockedEdit;
+  const canReview = (phase === 'PEER_REVIEW' || (isOpenAll && openAllTab === 'review')) && Boolean(myGroup) && !teacherUnlockedEdit;
   const canSeeFeedback = ['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase) && Boolean(myGroup) && !teacherUnlockedEdit;
 
   // Initialize member list with self if empty
@@ -1150,10 +1165,10 @@ function renderGroupView() {
 
   let bodyHtml = '';
 
-  // Section 1: Registration (shown during GROUP_REGISTER, if not yet registered, or when editing members in GROUP_UPLOAD)
+  // Section 1: Registration (shown during GROUP_REGISTER, if not yet registered, or when editing members in GROUP_UPLOAD / OPEN_ALL)
   const showMemberEditor = phase === 'GROUP_REGISTER'
-    || (phase === 'GROUP_UPLOAD' && !myGroup)
-    || (phase === 'GROUP_UPLOAD' && Boolean(myGroup) && myGroup.uploadStatus !== 'FINALIZED' && myGroup.isRepresentative && groupUi.editingMembers);
+    || ((phase === 'GROUP_UPLOAD' || isOpenAll) && !myGroup)
+    || ((phase === 'GROUP_UPLOAD' || isOpenAll) && Boolean(myGroup) && myGroup.uploadStatus !== 'FINALIZED' && myGroup.isRepresentative && groupUi.editingMembers);
   if (showMemberEditor) {
     if (myGroup && !myGroup.isRepresentative) {
       bodyHtml = `
@@ -1239,7 +1254,7 @@ function renderGroupView() {
 
         <div class="group-member-strip">
           <div><strong>สมาชิกกลุ่ม (${(myGroup.members || []).length} คน):</strong> ${memberSummary || '—'}</div>
-          ${phase === 'GROUP_UPLOAD' && !finalized && myGroup.isRepresentative ? `<button type="button" class="tiny" data-action="toggleEditGroupMembers">${icon('edit')} แก้ไขสมาชิกกลุ่ม</button>` : ''}
+          ${(phase === 'GROUP_UPLOAD' || isOpenAll) && !finalized && myGroup.isRepresentative ? `<button type="button" class="tiny" data-action="toggleEditGroupMembers">${icon('edit')} แก้ไขสมาชิกกลุ่ม</button>` : ''}
         </div>
 
         ${myGroup.teacherDeletedPage ? `
@@ -1258,7 +1273,9 @@ function renderGroupView() {
             รหัสอ้างอิง: ${esc(myGroup.receipt)} · เวลา: ${mlFormatTime(myGroup.uploadedAt)}
           </div>
           <div class="inline-notice" style="margin-bottom:14px">
-            ตรวจสอบภาพที่ส่งด้านล่างอีกครั้ง หากภาพไม่ชัดหรือส่งผิดหน้า สามารถกดปุ่ม <strong>แก้ไข / ลบภาพแล้วโพสใหม่</strong> ได้จนกว่าครูจะเปิดช่วงประเมินกลุ่มเพื่อน
+            ${isOpenAll
+              ? 'ตรวจสอบภาพที่ส่งด้านล่างอีกครั้ง หากภาพไม่ชัดหรือส่งผิดหน้า สามารถกดปุ่ม <strong>แก้ไข / ลบภาพแล้วโพสใหม่</strong> หรือกด <strong>ไปประเมินกลุ่มเพื่อน & โหวตดาว</strong> ได้ทันที'
+              : 'ตรวจสอบภาพที่ส่งด้านล่างอีกครั้ง หากภาพไม่ชัดหรือส่งผิดหน้า สามารถกดปุ่ม <strong>แก้ไข / ลบภาพแล้วโพสใหม่</strong> ได้จนกว่าครูจะเปิดช่วงประเมินกลุ่มเพื่อน'}
           </div>
           <div class="upload-grid">
             ${[1, 2].map(page => {
@@ -1282,8 +1299,9 @@ function renderGroupView() {
             }).join('')}
           </div>
           <div class="btn-row">
+            ${isOpenAll ? `<button type="button" class="button primary" data-group-tab="review">${icon('star')} ไปประเมินผลงานเพื่อน (${esc(gCtx.assignedPeer?.targetGroupId || '—')}) ${icon('arrow')}</button>` : ''}
             <button class="button" data-action="reopenGroupUpload" ${submitting ? 'disabled' : ''}>${icon('edit')} แก้ไข / ลบภาพแล้วโพสใหม่</button>
-            <button class="button primary" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
+            <button class="button ${isOpenAll ? '' : 'primary'}" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
           </div>
         ` : `
           <div class="upload-grid">
@@ -1410,6 +1428,21 @@ function renderGroupView() {
                   </form>
                 </div>
               ` : ''}
+            </div>
+          ` : ''}
+          ${isOpenAll && gCtx.receivedFeedback ? `
+            <div style="margin-top:18px;padding-top:14px;border-top:1px dashed var(--border-color)">
+              <h3>ข้อเสนอแนะที่กลุ่ม ${esc(myGroup.groupId)} ได้รับจากเพื่อน</h3>
+              <p class="muted" style="font-size:0.85rem;margin:4px 0 10px">อ่านข้อเสนอแนะแล้วปรับปรุงใบงาน A บนกระดาษด้วยปากกาต่างสี (กด “รีเฟรช” ด้านบนหากเพื่อนเพิ่งส่ง)</p>
+              ${gCtx.receivedFeedback.length ? gCtx.receivedFeedback.map(item => `
+                <div class="feedback-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                    <strong>จากกลุ่ม ${esc(item.fromGroupId)}</strong>
+                    <span style="color:#b77b21;font-size:16px">${'★'.repeat(item.stars)}${'☆'.repeat(3 - item.stars)} (${item.stars} ดาว)</span>
+                  </div>
+                  <p style="margin-top:8px;color:var(--ink);font-size:14px">${esc(item.comment)}</p>
+                </div>
+              `).join('') : `<div class="inline-notice">ยังไม่มีกลุ่มเพื่อนส่งข้อเสนอแนะให้กลุ่ม ${esc(myGroup.groupId)} ในขณะนี้</div>`}
             </div>
           ` : ''}
           <div class="btn-row"><button class="button primary" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button></div>
@@ -1572,6 +1605,13 @@ function renderGroupView() {
     </div>
   ` : '';
 
+  const openAllSwitcherHtml = (isOpenAll && myGroup && !showMemberEditor) ? `
+    <div class="btn-row" style="margin:0 0 14px;gap:8px">
+      <button type="button" class="button ${openAllTab === 'upload' ? 'primary' : ''}" data-group-tab="upload">${icon('upload')} 1. ใบงาน A ของกลุ่ม ${esc(myGroup.groupId)}${myGroup.uploadStatus === 'FINALIZED' ? ' ✓' : ''}</button>
+      <button type="button" class="button ${openAllTab === 'review' ? 'primary' : ''}" data-group-tab="review">${icon('star')} 2. ประเมินเพื่อน (${esc(gCtx.assignedPeer?.targetGroupId || '—')}) & ฟีดแบ็ก${gCtx.mySubmittedReview ? ' ✓' : ''}</button>
+    </div>
+  ` : '';
+
   return `
     <div style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <button class="button" data-action="goRoom">${icon('back')} กลับหน้าเมนู</button>
@@ -1580,6 +1620,7 @@ function renderGroupView() {
         <span class="pill open">${esc(ML_PHASE_META[phase]?.short || phase)}${['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW'].includes(phase) ? ' · ' + mlLessonTime(phase) : ''}</span>
       </div>
     </div>
+    ${openAllSwitcherHtml}
     ${bodyHtml}
     ${peerSplitOverlayHtml}
     ${studentZoomOverlayHtml}
@@ -1614,20 +1655,20 @@ function renderPostView() {
     `;
   }
 
-  // Identity can be confirmed before the teacher opens Postcheck.
-  if (postIdentityConfirmedFor !== `${s.sessionId}:${st.studentId}` && ['B_PRACTICE', 'POST_OPEN'].includes(phase)) {
+  // Identity confirmation prevents starting the 4-minute Postcheck timer prematurely.
+  if (postIdentityConfirmedFor !== `${s.sessionId}:${st.studentId}` && ['B_PRACTICE', 'POST_OPEN', 'OPEN_ALL'].includes(phase)) {
     return `
       <div class="card-box">
         <button class="button" data-action="goRoom" style="margin-bottom:14px">${icon('back')} กลับหน้าเมนู</button>
         <h1>ยืนยันข้อมูลก่อนทำ Postcheck + Exit Ticket</h1>
-        <p>ตรวจสอบรหัส 5 หลักและชื่อของตนเอง ทำข้อสอบ 4 ข้อและสะท้อนผล 2 ข้อ รวม ${mlLessonTime('POST_OPEN')}</p>
+        <p>ตรวจสอบรหัส 5 หลักและชื่อของตนเอง ทำข้อสอบ 4 ข้อและสะท้อนผล 2 ข้อ รวม ${mlLessonTime('POST_OPEN')} (นาฬิกาจะเริ่มนับเมื่อกดปุ่มด้านล่าง)</p>
         <div class="id-summary-box">
           <div class="id-summary-row"><span>รหัสนักเรียน</span><strong>${esc(st.studentId)}</strong></div>
           <div class="id-summary-row"><span>ชื่อ–นามสกุล</span><strong>${esc(st.displayFirst)} ${esc(st.displayLast)}</strong></div>
           <div class="id-summary-row"><span>เลขที่ / ห้อง</span><strong>เลขที่ ${st.displayNo} · ${esc(st.room)}</strong></div>
         </div>
         <div class="btn-row">
-          <button class="button primary" data-action="confirmPostIdentity">${icon('check')} ใช่ ข้อมูลของฉัน · ${phase === 'B_PRACTICE' ? 'รอครูเปิดกิจกรรม' : 'เริ่มทำ Postcheck'}</button>
+          <button class="button primary" data-action="confirmPostIdentity">${icon('check')} ใช่ ข้อมูลของฉัน · ${phase === 'B_PRACTICE' ? 'รอครูเปิดกิจกรรม' : 'เริ่มทำ Postcheck (จับเวลา 4 นาที)'}</button>
           <button class="button" data-action="switchStudent">เปลี่ยนรหัสนักเรียน</button>
         </div>
       </div>
@@ -1637,7 +1678,7 @@ function renderPostView() {
 
   if (phase === 'B_PRACTICE' && !studentSnap.postQuiz) return renderQuizWaiting(st, true);
 
-  if (!studentSnap.postQuiz && phase !== 'POST_OPEN' && !postDraft.pending) {
+  if (!studentSnap.postQuiz && phase !== 'POST_OPEN' && phase !== 'OPEN_ALL' && !postDraft.pending) {
     return `
       <section class="stage">
         <div class="ready-orbit">${icon('clock')}</div>
@@ -1735,6 +1776,7 @@ function buildTeacherLiveProgressText(d) {
   const c = d.counts;
   const sh = d.starHighlights;
   const ph = s.phase;
+  if (ph === 'OPEN_ALL') return `Pre ${c.preDigitalCount + c.prePaperCount}/${c.rosterCount} · กลุ่มส่ง ${c.groupsFinalized}/${s.groupCount} · โหวต ${c.reviewsSubmitted}/${s.groupCount} · Post ${c.postDigitalCount + c.postPaperCount}/${c.rosterCount}`;
   if (ph === 'PREP') return `เช็กชื่อพร้อมแล้ว ${c.confirmedCount}/${c.rosterCount} คน`;
   if (ph === 'PRE_OPEN' || ph === 'PRE_CLOSED' || ph === 'DEMO') return `ส่ง Precheck + ข้อ 4 แล้ว ${c.preDigitalCount + c.prePaperCount}/${c.rosterCount} คน`;
   if (ph === 'GROUP_REGISTER' || ph === 'GROUP_UPLOAD') return `ลงทะเบียน ${c.groupsRegistered}/${s.groupCount} กลุ่ม · ส่งครบ 2 หน้า ${c.groupsFinalized}/${s.groupCount} กลุ่ม`;
@@ -1777,19 +1819,25 @@ function renderTeacherView() {
     <div class="teacher-session-bar">
       <label class="classroom-picker" style="margin:0">รอบกิจกรรม (${readyCount}/${maxSess})
         <select class="field" id="sessionPicker" style="width:auto;min-width:240px">
-          ${allSess.length ? allSess.map(item => `<option value="${esc(item.sessionId)}" ${item.sessionId === selectedSessionId ? 'selected' : ''}>[${esc(item.tabName)}] ${esc(item.room)} · ${esc(item.label)} (${esc(item.purpose)}) ${item.isActive && !item.isArchived ? '★ ACTIVE' : '· ARCHIVED'}</option>`).join('') : '<option value="">ยังไม่มีรอบกิจกรรม</option>'}
+          ${allSess.length ? allSess.map(item => `<option value="${esc(item.sessionId)}" ${item.sessionId === selectedSessionId ? 'selected' : ''}>[${esc(item.tabName)}] ${esc(item.room)} · ${esc(item.label)}${item.purpose && item.purpose !== 'REAL' ? ' (' + esc(item.purpose) + ')' : ''} ${item.isActive && !item.isArchived ? '★ ACTIVE' : '· ARCHIVED'}</option>`).join('') : '<option value="">ยังไม่มีรอบกิจกรรม</option>'}
         </select>
       </label>
       ${s ? `
         <div class="teacher-session-pills">
           <span class="pill ${isArch ? 'archived' : 'live'}">${isArch ? 'ARCHIVED · เก็บถาวรแล้ว' : esc(pMeta.short || s.phase)}</span>
-          ${purposeBadge(s.purpose)}
+          ${s.purpose && s.purpose !== 'REAL' ? purposeBadge(s.purpose) : ''}
           ${s.joinPin ? `<span class="pill warn">PIN: ${esc(s.joinPin)}</span>` : ''}
           <span class="teacher-live-stat">${esc(buildTeacherLiveProgressText(dashboard))}</span>
           ${!isArch ? `<button class="tiny" data-action="openPresentModal">มาเรียนจริง: ${s.presentCount ?? 'ระบุ'}</button>` : ''}
         </div>
       ` : ''}
     </div>
+
+    ${!isArch && s?.phase === 'OPEN_ALL' ? `
+      <div class="inline-notice" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <span><strong>🟢 เปิดพร้อมทุกกิจกรรมแล้ว</strong> — นักเรียนเข้าทำ Precheck, งานกลุ่ม (ลงกลุ่ม+ส่งภาพ+โหวตดาว), และ Postcheck ได้เลยไม่ต้องรอครูกดเปิดทีละขั้น (ข้อมูลแยกชีตและโฟลเดอร์ Drive ตามรอบนี้อัตโนมัติ)</span>
+        <button type="button" class="button danger" data-jump-phase="ARCHIVED" style="min-height:36px;padding:6px 12px">${icon('lock')} ปิดรอบ & เก็บถาวร</button>
+      </div>` : ''}
 
     ${!isArch && (preActive || postActive) ? `
       <div class="inline-notice" role="status">
@@ -1804,7 +1852,7 @@ function renderTeacherView() {
           ['groups', '2', 'กิจกรรมที่ 2 · งานกลุ่ม & โหวตดาว'],
           ['outcomes', '3', 'กิจกรรมที่ 3 · Postcheck & สรุปผล']
         ].map(([id, num, lbl]) => {
-          const isCurAct = activeActivityTab === id;
+          const isCurAct = s?.phase === 'OPEN_ALL' ? !isArch : (activeActivityTab === id);
           return `<button type="button" class="subtab activity-tab ${teacherTab === id ? 'active' : ''} ${isCurAct ? 'recommended' : ''}" data-teacher-tab="${id}">
             <span class="act-tab-head"><span class="act-tab-num">${num}</span><span>${lbl}</span></span>
             ${isCurAct ? '<span class="subtab-now-tag">● กำลังเปิด</span>' : ''}
@@ -1872,11 +1920,13 @@ function renderTeacherOverviewTab(isArch = false) {
       ${!isArch ? `
         ${renderTeachingCue(s.phase)}
         <div class="activity-stage-btns">
-          <button type="button" class="button ${s.phase === 'PRE_OPEN' ? 'primary' : ''}" data-jump-phase="PRE_OPEN">${icon('play')} ${s.phase === 'PRE_OPEN' ? '✓ กำลังรับ' : '1. เปิดรับ'} Precheck + Predict · ${mlLessonTime('PRE_OPEN')}</button>
-          <button type="button" class="button ${s.phase === 'PRE_CLOSED' || s.phase === 'DEMO' ? 'primary' : ''}" data-jump-phase="PRE_CLOSED">${icon('check')} ${s.phase === 'PRE_CLOSED' || s.phase === 'DEMO' ? '✓ ปิดรับแล้ว (ดูแนวคิด & ผลทาย)' : '2. ปิดรับ & ดูแนวคิด/ผลทาย'}</button>
-          <button type="button" class="button" data-quick-projector="PRE_DIST">${icon('screen')} ฉายกราฟ Precheck (ไม่โชว์ชื่อ)</button>
+          ${s.phase !== 'OPEN_ALL' ? `
+            <button type="button" class="button ${s.phase === 'PRE_OPEN' ? 'primary' : ''}" data-jump-phase="PRE_OPEN">${icon('play')} ${s.phase === 'PRE_OPEN' ? '✓ กำลังรับ' : '1. เปิดรับ'} Precheck + Predict · ${mlLessonTime('PRE_OPEN')}</button>
+            <button type="button" class="button ${s.phase === 'PRE_CLOSED' || s.phase === 'DEMO' ? 'primary' : ''}" data-jump-phase="PRE_CLOSED">${icon('check')} ${s.phase === 'PRE_CLOSED' || s.phase === 'DEMO' ? '✓ ปิดรับแล้ว (ดูแนวคิด & ผลทาย)' : '2. ปิดรับ & ดูแนวคิด/ผลทาย'}</button>
+          ` : ''}
+          <button type="button" class="button primary" data-quick-projector="PRE_DIST">${icon('screen')} ฉายกราฟ Precheck (ไม่โชว์ชื่อ)</button>
           <button type="button" class="button" data-action="projectPredict">${icon('screen')} ฉายข้อ 4 + แบบจำลองคาน</button>
-          ${s.phase === 'PRE_OPEN' && s.splitPredictGate && !s.predictUnlocked ? `<button type="button" class="button lime" data-action="unlockPredictQ4">${icon('lock')} ปลดล็อกข้อ 4 (Predict)</button>` : ''}
+          ${(s.phase === 'PRE_OPEN' || s.phase === 'OPEN_ALL') && s.splitPredictGate && !s.predictUnlocked ? `<button type="button" class="button lime" data-action="unlockPredictQ4">${icon('lock')} ปลดล็อกข้อ 4 (Predict)</button>` : ''}
         </div>
       ` : ''}
     </section>
@@ -2033,10 +2083,12 @@ function renderTeacherGroupsTab(isArch = false) {
       ${!isArch ? `
         ${renderTeachingCue(s.phase)}
         <div class="activity-stage-btns">
-          <button type="button" class="button ${s.phase === 'GROUP_REGISTER' ? 'primary' : ''}" data-jump-phase="GROUP_REGISTER">${icon('users')} ${s.phase === 'GROUP_REGISTER' ? '✓' : '1.'} ลงทะเบียนและทำใบงาน A · ${mlLessonTime('GROUP_REGISTER')}</button>
-          <button type="button" class="button ${s.phase === 'GROUP_UPLOAD' ? 'primary' : ''}" data-jump-phase="GROUP_UPLOAD">${icon('upload')} ${s.phase === 'GROUP_UPLOAD' ? '✓ กำลังรับ' : '2. เปิดรับ'} ภาพ 2 หน้า · ${mlLessonTime('GROUP_UPLOAD')}</button>
-          <button type="button" class="button ${s.phase === 'PEER_REVIEW' ? 'primary' : ''}" data-jump-phase="PEER_REVIEW">${icon('star')} ${s.phase === 'PEER_REVIEW' ? '✓' : '3.'} ประเมินเพื่อนและโหวตดาว · ${mlLessonTime('PEER_REVIEW')}</button>
-          <button type="button" class="button ${s.phase === 'GROUP_DISCUSS' ? 'primary' : ''}" data-jump-phase="GROUP_DISCUSS">${icon('screen')} ${s.phase === 'GROUP_DISCUSS' ? '✓ ปิดโหวตแล้ว' : '4. ปิดโหวต'} · นำเสนอและแก้ใบงาน</button>
+          ${s.phase !== 'OPEN_ALL' ? `
+            <button type="button" class="button ${s.phase === 'GROUP_REGISTER' ? 'primary' : ''}" data-jump-phase="GROUP_REGISTER">${icon('users')} ${s.phase === 'GROUP_REGISTER' ? '✓' : '1.'} ลงทะเบียนและทำใบงาน A · ${mlLessonTime('GROUP_REGISTER')}</button>
+            <button type="button" class="button ${s.phase === 'GROUP_UPLOAD' ? 'primary' : ''}" data-jump-phase="GROUP_UPLOAD">${icon('upload')} ${s.phase === 'GROUP_UPLOAD' ? '✓ กำลังรับ' : '2. เปิดรับ'} ภาพ 2 หน้า · ${mlLessonTime('GROUP_UPLOAD')}</button>
+            <button type="button" class="button ${s.phase === 'PEER_REVIEW' ? 'primary' : ''}" data-jump-phase="PEER_REVIEW">${icon('star')} ${s.phase === 'PEER_REVIEW' ? '✓' : '3.'} ประเมินเพื่อนและโหวตดาว · ${mlLessonTime('PEER_REVIEW')}</button>
+            <button type="button" class="button ${s.phase === 'GROUP_DISCUSS' ? 'primary' : ''}" data-jump-phase="GROUP_DISCUSS">${icon('screen')} ${s.phase === 'GROUP_DISCUSS' ? '✓ ปิดโหวตแล้ว' : '4. ปิดโหวต'} · นำเสนอและแก้ใบงาน</button>
+          ` : ''}
           ${activePresenter ? `<button type="button" class="button lime" data-present-group="${esc(activePresenter)}">${icon('screen')} 👑 แสดง 2 ใบงานเต็มจอ (${esc(activePresenter)})</button>` : ''}
         </div>
       ` : ''}
@@ -2201,9 +2253,11 @@ function renderTeacherOutcomesTab(isArch = false) {
         ${!isArch ? `
           ${renderTeachingCue(s.phase)}
           <div class="activity-stage-btns">
-            <button type="button" class="button ${s.phase === 'B_PRACTICE' ? 'primary' : ''}" data-action="openWrenchProjector">${icon('screen')} ${s.phase === 'B_PRACTICE' ? '✓' : '1.'} ฉายประแจ แล้วทำใบงาน B ${mlLessonTime('B_PRACTICE')}</button>
-            <button type="button" class="button ${s.phase === 'POST_OPEN' ? 'primary' : ''}" data-jump-phase="POST_OPEN">${icon('play')} ${s.phase === 'POST_OPEN' ? '✓ กำลังรับ' : '2. เปิดรับ'} Postcheck + Exit Ticket · ${mlLessonTime('POST_OPEN')}</button>
-            <button type="button" class="button ${s.phase === 'POST_CLOSED' ? 'primary' : ''}" data-jump-phase="POST_CLOSED">${icon('check')} ${s.phase === 'POST_CLOSED' ? '✓ ปิดรับแล้ว' : '3. ปิดรับ'} · ดูผลเทียบก่อน–หลัง</button>
+            <button type="button" class="button ${s.phase === 'B_PRACTICE' ? 'primary' : ''}" data-action="openWrenchProjector">${icon('screen')} ฉายประแจ (ใบงาน B ${mlLessonTime('B_PRACTICE')})</button>
+            ${s.phase !== 'OPEN_ALL' ? `
+              <button type="button" class="button ${s.phase === 'POST_OPEN' ? 'primary' : ''}" data-jump-phase="POST_OPEN">${icon('play')} ${s.phase === 'POST_OPEN' ? '✓ กำลังรับ' : '2. เปิดรับ'} Postcheck + Exit Ticket · ${mlLessonTime('POST_OPEN')}</button>
+              <button type="button" class="button ${s.phase === 'POST_CLOSED' ? 'primary' : ''}" data-jump-phase="POST_CLOSED">${icon('check')} ${s.phase === 'POST_CLOSED' ? '✓ ปิดรับแล้ว' : '3. ปิดรับ'} · ดูผลเทียบก่อน–หลัง</button>
+            ` : ''}
           </div>
         ` : ''}
       </section>
@@ -2680,12 +2734,12 @@ function renderProjectorView() {
     `;
   } else {
     const sh = p.starHighlights || {};
-    const showPresenterBanner = (s.phase === 'PEER_REVIEW' || s.phase === 'GROUP_DISCUSS') && sh.maxStars > 0;
+    const showPresenterBanner = (s.phase === 'OPEN_ALL' || s.phase === 'PEER_REVIEW' || s.phase === 'GROUP_DISCUSS') && sh.maxStars > 0;
 
     stageHtml = `
       <h1>${esc(s.label)}</h1>
       <p class="subline">${esc(ML_PHASE_META[s.phase]?.label || s.phase)}${ML_LESSON_MINUTES[s.phase] && s.phase !== 'B_PRACTICE' ? ' · ' + mlLessonTime(s.phase) : ''}</p>
-      ${s.phase === 'B_PRACTICE' ? `
+      ${(s.phase === 'B_PRACTICE' || projectorLocalView.wrench) ? `
         <div style="max-width:780px;width:100%;margin:12px auto 6px">
           ${renderWrenchDiagram({ dark: darkProj, revealed: s.projectorWrenchReveal })}
           <p>ใบงาน B · ${mlLessonTime('B_PRACTICE')} เริ่มข้อ 1 ด้วยเลขที่ของตนเอง ทำครบทั้ง 3 ข้อแล้วส่งคาบหน้า</p>
@@ -2722,7 +2776,7 @@ function renderProjectorView() {
   return `
     <section class="projection">
       <div class="projection-head">
-        <span class="small">Moment Lab Classroom · ${esc(s.room)} · ${esc(s.purpose)}</span>
+        <span class="small">Moment Lab Classroom · ${esc(s.room)}${s.purpose && s.purpose !== 'REAL' ? ' · ' + esc(s.purpose) : ''}</span>
         <div class="projection-tabs">
           ${[['STATUS', 'สถานะรอบกิจกรรม'], ['PREDICT', 'โจทย์ข้อ 4 + แบบจำลอง'], ['PRE_DIST', 'ภาพรวม Precheck'], ['GROUP', 'ผลงานกลุ่ม'], ['POST_DIST', 'ภาพรวม Postcheck']].map(([m, lbl]) => `
             <button class="button ${mode === m ? 'active' : 'ghost'}" data-proj-mode="${m}">${lbl}</button>
@@ -2887,7 +2941,9 @@ async function loadStudentPeerImages(gid, isExtra = false, forceReload = false, 
 function maybeAutoLoadPeerImages() {
   if (view !== 'group' || !studentClaim || !studentSnap?.group) return;
   const phase = effectiveStudentPhase(studentSnap.session);
-  if (phase !== 'PEER_REVIEW' || studentSnap.group.mySubmittedReview) return;
+  const myGrp = studentSnap.group.myGroup;
+  const inOpenAllReview = phase === 'OPEN_ALL' && Boolean(myGrp) && (groupUi.openAllTab || (myGrp.uploadStatus === 'FINALIZED' ? 'review' : 'upload')) === 'review';
+  if ((phase !== 'PEER_REVIEW' && !inOpenAllReview) || studentSnap.group.mySubmittedReview) return;
   const peer = studentSnap.group.assignedPeer;
   if (!peer || (!peer.hasPage1 && !peer.hasPage2)) return;
   const stamp = `${studentClaim.sessionId}:${peer.targetGroupId}:${peer.updatedAt || ''}`;
@@ -3142,15 +3198,15 @@ async function openStudentMenu(menu) {
   const hasPreReceipt = existing && studentSnap?.preReceipt && studentSnap.student?.studentId === existing.studentId;
   const hasPostReceipt = existing && studentSnap?.postReceipt && studentSnap.student?.studentId === existing.studentId;
 
-  if (menu === 'pre' && phase !== 'PRE_OPEN' && phase !== 'PREP' && !hasPreReceipt && !studentSnap?.preInProgress) {
+  if (menu === 'pre' && phase !== 'PRE_OPEN' && phase !== 'PREP' && phase !== 'OPEN_ALL' && !hasPreReceipt && !studentSnap?.preInProgress) {
     notify('เมนู Precheck + Predict ปิดรับคำตอบแล้ว', true);
     return;
   }
-  if (menu === 'group' && !['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase)) {
+  if (menu === 'group' && !['OPEN_ALL', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase)) {
     notify('เมนูงานกลุ่มยังไม่เปิดใช้งาน กรุณารอสัญญาณจากครู', true);
     return;
   }
-  if (menu === 'post' && phase !== 'POST_OPEN' && phase !== 'B_PRACTICE' && !hasPostReceipt && !studentSnap?.postInProgress) {
+  if (menu === 'post' && phase !== 'POST_OPEN' && phase !== 'B_PRACTICE' && phase !== 'OPEN_ALL' && !hasPostReceipt && !studentSnap?.postInProgress) {
     notify('เมนู Postcheck + Exit Ticket ยังไม่เปิด กรุณารอสัญญาณจากครูช่วงที่ 7', true);
     return;
   }
@@ -3218,8 +3274,19 @@ async function openCreateSessionModal() {
   } catch { createPreviewSpec = null; }
 
   const defaultGroupsForRoom = (roomName) => ML_CLASSROOMS_UI.find(c => c.classroom === roomName)?.defaultGroups || 8;
-  modal('สร้างรอบกิจกรรมใหม่ (V2)', `
+  const nowStampLabel = () => {
+    try {
+      const d = new Date();
+      return `${d.toLocaleDateString('th-TH', { day: '2-digit', month: '2-digit' })} ${d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}`;
+    } catch { return 'คาบเรียน'; }
+  };
+  const hasLivePrev = Boolean(sessionsMeta?.sessions?.some(x => x.isActive && !x.isArchived));
+  modal('เปิดรอบกิจกรรมใหม่ (พร้อมใช้งานทุกเมนูทันที)', `
     <form id="createSessionForm">
+      <div class="inline-notice" style="margin-bottom:12px">
+        <strong>เปิดรอบปุ๊บ พร้อมใช้ทุกกิจกรรมทันที:</strong> ระบบจะสร้างแท็บ Google Sheet ใหม่ + โฟลเดอร์รูป Drive ใหม่ (ชื่อห้อง–วันที่–เวลา) และเปิดรอทั้ง Precheck, งานกลุ่ม (ลงกลุ่ม+อัปโหลด+โหวตดาว), และ Postcheck โดยไม่ต้องกดเปิดทีละขั้น
+      </div>
+      ${hasLivePrev ? `<div class="inline-notice warning" style="margin-bottom:12px">การเปิดรอบใหม่จะปิดและเก็บข้อมูลรอบปัจจุบันไว้ถาวรโดยอัตโนมัติ (ไม่ลบข้อมูลเดิม)</div>` : ''}
       <div class="field-grid">
         <div>
           <label class="field-label" for="csRoom" style="margin-top:0">ห้องเรียน</label>
@@ -3228,20 +3295,14 @@ async function openCreateSessionModal() {
           </select>
         </div>
         <div>
-          <label class="field-label" for="csPurpose" style="margin-top:0">ประเภทการใช้งาน</label>
-          <select class="field" id="csPurpose">
-            <option value="TEST">TEST · ทดสอบระบบ</option>
-            <option value="PILOT">PILOT · ทดลองนำร่อง</option>
-            <option value="REAL">REAL · การสอนจริง</option>
-          </select>
+          <label class="field-label" for="csGroups" style="margin-top:0">จำนวนกลุ่ม</label>
+          <input class="field" id="csGroups" type="number" min="2" max="15" value="${defaultGroupsForRoom(selectedRoom)}" required>
         </div>
       </div>
-      <label class="field-label" for="csLabel">ชื่อรอบกิจกรรม</label>
-      <input class="field" id="csLabel" value="โมเมนต์ของแรง · คาบ 1" maxlength="80" required>
       <div class="field-grid">
         <div>
-          <label class="field-label" for="csGroups">จำนวนกลุ่ม</label>
-          <input class="field" id="csGroups" type="number" min="2" max="15" value="${defaultGroupsForRoom(selectedRoom)}" required>
+          <label class="field-label" for="csLabel">ชื่อรอบกิจกรรม</label>
+          <input class="field" id="csLabel" value="โมเมนต์ของแรง · ${esc(nowStampLabel())}" maxlength="80" required>
         </div>
         <div>
           <label class="field-label" for="csPredictA">ตำแหน่งตุ้ม 100g ข้อ 4 (cm)</label>
@@ -3253,17 +3314,14 @@ async function openCreateSessionModal() {
           </select>
         </div>
       </div>
-      <p class="muted" style="font-size:12px;margin-top:8px">Precheck + Predict รวม ${mlLessonTime('PRE_OPEN')} · Postcheck + Exit Ticket รวม ${mlLessonTime('POST_OPEN')}<br>เริ่มจับเวลารายคนเมื่อเปิดโจทย์และส่งอัตโนมัติเมื่อหมดเวลา</p>
-      <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px">
+      <p class="muted" style="font-size:12px;margin-top:8px">Precheck + Predict รวม ${mlLessonTime('PRE_OPEN')} · Postcheck + Exit Ticket รวม ${mlLessonTime('POST_OPEN')}<br>เริ่มจับเวลารายคนเมื่อเปิดโจทย์และส่งอัตโนมัติเมื่อหมดเวลา (เก็บเวลาส่งจริงทุกชิ้น)</p>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:13px">
         <input type="checkbox" id="csRequirePin"> เปิดใช้รหัสเข้าคาบ (Room PIN 4 หลัก)
-      </label>
-      <label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px">
-        <input type="checkbox" id="csSplitQ4"> แยกล็อกข้อ 4 (Predict) ให้ครูกดปลดล็อกระหว่างทำ
       </label>
       <div id="csPreviewDiagram" style="margin-top:10px;max-width:500px;margin-left:auto;margin-right:auto">${createPreviewSpec ? renderPredictDiagram(createPreviewSpec, { dark: mlIsDark(), revealPosCm: createPreviewSpec.expectedPosCm }) : ''}</div>
       <div class="btn-row" style="justify-content:flex-end;margin-top:12px">
         <button class="button" type="button" data-action="dismiss">ยกเลิก</button>
-        <button class="button primary" type="submit" id="csSubmitBtn">${icon('plus')} ยืนยันสร้างรอบใหม่</button>
+        <button class="button primary" type="submit" id="csSubmitBtn">${icon('plus')} เปิดรอบใหม่ทันที</button>
       </div>
     </form>
   `);
@@ -3294,14 +3352,15 @@ async function openCreateSessionModal() {
       const created = await rpc('v2_createSession', {
         requestId: createRequestId,
         room: $('#csRoom').value,
-        purpose: $('#csPurpose').value,
+        purpose: 'REAL',
+        openAll: true,
         label: $('#csLabel').value.trim(),
         groupCount: Number($('#csGroups').value),
         preDurationMs: ML_LESSON_MINUTES.PRE_OPEN * 60000,
         postDurationMs: ML_LESSON_MINUTES.POST_OPEN * 60000,
         predictLeftPosCm: aVal === '' ? null : Number(aVal),
         requirePin: $('#csRequirePin').checked,
-        splitPredictGate: $('#csSplitQ4').checked
+        splitPredictGate: false
       });
       selectedSessionId = created.sessionId;
       teacherTab = ML_PHASE_META[created.phase]?.tab || 'overview';
@@ -3509,7 +3568,7 @@ function applySessionLocally(updated) {
   if (dashboard && dashboard.session?.sessionId === updated.sessionId) {
     dashboard.session = { ...dashboard.session, ...updated };
     dashboard.canRevealPreAnswers = !['PREP', 'PRE_OPEN'].includes(updated.phase);
-    dashboard.canRevealPostAnswers = ['POST_CLOSED', 'ARCHIVED'].includes(updated.phase);
+    dashboard.canRevealPostAnswers = ['OPEN_ALL', 'POST_CLOSED', 'ARCHIVED'].includes(updated.phase);
     if (dashboard.counts && updated.presentCount !== undefined) {
       dashboard.counts.presentCount = updated.presentCount;
     }
@@ -3630,9 +3689,8 @@ async function refresh(force = false, opts = {}) {
         const snapPhase = studentSnap?.session?.phase;
         const myGrp = studentSnap?.group?.myGroup;
         const groupIdle = screen === 'group' && Boolean(myGrp) && (
-          (snapPhase === 'GROUP_UPLOAD' && myGrp.uploadStatus === 'FINALIZED' && !myGrp.teacherEditUnlocked) ||
           (snapPhase === 'PEER_REVIEW' && Boolean(studentSnap?.group?.mySubmittedReview) && !studentSnap?.group?.optionalExtraReviews) ||
-          (snapPhase === 'GROUP_DISCUSS' && Boolean(studentSnap?.group?.receivedFeedback))
+          (snapPhase === 'GROUP_DISCUSS' && Boolean(studentSnap?.group?.receivedFeedback?.length))
         );
         const waiting = (screen === 'pre' && snapPhase === 'PREP') ||
           (screen === 'post' && snapPhase === 'B_PRACTICE') ||
@@ -3649,7 +3707,8 @@ async function refresh(force = false, opts = {}) {
           studentSnap = null;
           if (studentClaim) loadDrafts();
         }
-        if (!force && (waiting || roomHubPoll) && active?.sessionId === studentSnap?.session?.sessionId && active?.phase === snapPhase) return;
+        const extraChanged = Boolean(active?.optionalExtraReviews) !== Boolean(studentSnap?.session?.optionalExtraReviews);
+        if (!force && (waiting || roomHubPoll) && !extraChanged && active?.sessionId === studentSnap?.session?.sessionId && active?.phase === snapPhase) return;
         // Stagger 39 waiting students when teacher opens PRE_OPEN/POST_OPEN so they stay below GAS's 30-concurrent cap.
         if (!force && waiting && ['PRE_OPEN', 'POST_OPEN'].includes(active?.phase) && active?.phase !== snapPhase) {
           await new Promise(r => setTimeout(r, Math.floor(Math.random() * 1800)));
@@ -4542,8 +4601,20 @@ document.addEventListener('click', async e => {
     return;
   }
 
+  const grpTabBtn = e.target.closest('[data-group-tab]');
+  if (grpTabBtn) {
+    const nextTab = grpTabBtn.dataset.groupTab;
+    if (nextTab === 'upload' || nextTab === 'review') {
+      groupUi.openAllTab = nextTab;
+      render();
+      if (nextTab === 'review') maybeAutoLoadPeerImages();
+    }
+    return;
+  }
+
   const projModeBtn = e.target.closest('[data-proj-mode]');
   if (projModeBtn) {
+    projectorLocalView.wrench = false;
     try {
       const nextMode = projModeBtn.dataset.projMode;
       if (nextMode !== 'GROUP') {
@@ -4702,6 +4773,9 @@ document.addEventListener('click', async e => {
           claimToken: studentClaim.claimToken
         });
         notify(`ยืนยันส่งใบงาน A แล้ว (${res.receipt})`);
+        if (studentSnap?.session?.phase === 'OPEN_ALL') {
+          groupUi.openAllTab = 'review';
+        }
         await refresh(true);
       } finally { submitting = false; render(); }
     }
@@ -4764,15 +4838,22 @@ document.addEventListener('click', async e => {
     else if (action === 'openWrenchProjector') {
       projectorSplitFull = false;
       projectorLocalView.mode = 'STATUS';
+      projectorLocalView.wrench = true;
       wsZoomState = null;
       view = 'projector';
       location.hash = 'projector';
       render();
-      if (dashboard && !dashboard.session.isArchived && dashboard.session.phase !== 'B_PRACTICE') {
-        const up = await rpc('v2_setPhase', { sessionId: selectedSessionId, phase: 'B_PRACTICE', forceJump: true, startTimer: false, projectorMode: 'STATUS' });
-        applySessionLocally(up);
-      } else if (dashboard && !dashboard.session.isArchived && dashboard.session.projectorMode !== 'STATUS') {
-        await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'STATUS' });
+      if (dashboard && !dashboard.session.isArchived) {
+        if (dashboard.session.phase === 'OPEN_ALL') {
+          if (dashboard.session.projectorMode !== 'STATUS') {
+            await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'STATUS' });
+          }
+        } else if (dashboard.session.phase !== 'B_PRACTICE') {
+          const up = await rpc('v2_setPhase', { sessionId: selectedSessionId, phase: 'B_PRACTICE', forceJump: true, startTimer: false, projectorMode: 'STATUS' });
+          applySessionLocally(up);
+        } else if (dashboard.session.projectorMode !== 'STATUS') {
+          await rpc('v2_updateConfig', { sessionId: selectedSessionId, projectorMode: 'STATUS' });
+        }
       }
       await refresh(true);
       schedulePoll();
@@ -4819,7 +4900,7 @@ document.addEventListener('click', async e => {
       schedulePoll();
     }
     else if (action === 'openCreateSession') { await openCreateSessionModal(); }
-    else if (action === 'openProjector') { view = 'projector'; location.hash = 'projector'; render(); await refresh(true); schedulePoll(); }
+    else if (action === 'openProjector') { projectorLocalView.wrench = false; view = 'projector'; location.hash = 'projector'; render(); await refresh(true); schedulePoll(); }
     else if (action === 'projectPredict') {
       const archived = isCurrentSessionArchived();
       projectorLocalView.mode = 'PREDICT';

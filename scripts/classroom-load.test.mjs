@@ -289,3 +289,131 @@ test('39-student (ม.4/4) emergency performance invariants: zero-Sheet warm dra
   assert.equal(h.book.stats.tabReads.R001_Groups, 1, 'v2_getGroupImage must read Groups tab only ONCE');
   assert.equal(h.book.stats.tabReads.R001_Responses, 1, 'v2_getGroupImage must read only 1 student row');
 });
+
+test('OPEN_ALL mode: immediate Drive subfolder (room+date+time+round), all 3 activities open without phase switching, timestamps & auto-archive on new round', async () => {
+  const h = createV2Harness();
+  const room = 'ม.4/1';
+  const rows = createSyntheticRoster(room, 10);
+  h.tOk('v2_schemaInit', { dryRun: false });
+  const { commitHash } = h.tOk('v2_importRosterPreview', { rows, mode: 'merge' });
+  h.tOk('v2_importRosterCommit', { rows, mode: 'merge', commitHash });
+
+  // Create OPEN_ALL round (no purpose passed -> defaults straight to REAL + OPEN_ALL)
+  const created = h.tOk('v2_createSession', { room, openAll: true, groupCount: 4 });
+  assert.equal(created.phase, 'OPEN_ALL');
+  assert.equal(created.purpose, 'REAL');
+  assert.equal(created.tabName, 'R001');
+
+  // Verify dedicated Drive subfolder was created IMMEDIATELY with room + Bangkok date + time + round
+  const subfolders1 = [...h.drive.folders.values()].filter(f => f.id !== 'SYNTHETIC-DRIVE-01');
+  assert.equal(subfolders1.length, 1, 'Expected 1 round Drive subfolder created immediately');
+  assert.match(subfolders1[0].name, /^ม\.4-1_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_R001$/);
+
+  // Verify 3 per-round Sheet tabs exist immediately
+  assert.ok(h.book.getSheetByName('R001_Responses'));
+  assert.ok(h.book.getSheetByName('R001_Groups'));
+  assert.ok(h.book.getSheetByName('R001_Reviews'));
+
+  // ZERO v2_setPhase calls! Student 1 & Student 2 complete ALL 3 activities directly:
+  const s1 = rows[0].student_id;
+  const s2 = rows[1].student_id;
+  const s3 = rows[2].student_id;
+
+  // 1) Precheck + Predict opens immediately with individual 4-min clock
+  const c1 = h.ok('v2_confirmIdentity', { room, studentId: s1, menu: 'pre' });
+  assert.equal(c1.snapshot.session.phase, 'OPEN_ALL');
+  assert.ok(c1.snapshot.preQuiz && c1.snapshot.preQuiz.attemptId);
+  assert.equal(c1.snapshot.preQuiz.deadlineAt, h.now() + 240000);
+  assert.equal(c1.snapshot.postQuiz, null, 'Opening Precheck must NOT start Postcheck clock');
+
+  const preSub = h.ok('v2_submitPre', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken,
+    attemptId: c1.snapshot.preQuiz.attemptId,
+    submissionKey: 'openall-pre-submit-00101',
+    answers: { 'PRE-1': 'O1', 'PRE-2': 'O2', 'PRE-3': 'O3' },
+    predictPositionCm: 70, predictReason: 'แขนโมเมนต์เท่ากันตามหลักสมดุล'
+  });
+  assert.equal(preSub.accepted, true);
+  assert.match(preSub.receipt, /^PRE-/);
+  assert.ok(preSub.submittedAtServer, 'Precheck submission must stamp timestamp');
+
+  // 2) Group work: register G01 & G02, upload 2 pages into pre-created Drive subfolder, finalize, view peer & review
+  const c2 = h.ok('v2_confirmIdentity', { room, studentId: s2, menu: 'group' });
+  h.ok('v2_registerGroup', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken,
+    groupId: 'G01', memberIds: [s1, s3]
+  });
+  h.ok('v2_registerGroup', {
+    sessionId: created.sessionId, studentId: s2, claimToken: c2.claimToken,
+    groupId: 'G02', memberIds: [s2]
+  });
+  const jpeg = Buffer.from([
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+    0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, ...Buffer.from('OPENALL-IMG'), 0xFF, 0xD9
+  ]).toString('base64');
+  for (const [stu, tok, tag] of [[s1, c1.claimToken, 'g1'], [s2, c2.claimToken, 'g2']]) {
+    for (const page of [1, 2]) {
+      const up = h.apiUpload('v2_uploadGroupPage', {
+        sessionId: created.sessionId, studentId: stu, claimToken: tok,
+        page, mimeType: 'image/jpeg', base64Data: jpeg, uploadKey: `openall-${tag}-p${page}-01`
+      });
+      assert.equal(up.ok, true, `${tag} p${page}: ${up.code}`);
+    }
+    const fin = h.ok('v2_finalizeGroup', { sessionId: created.sessionId, studentId: stu, claimToken: tok });
+    assert.match(fin.receipt, /^GRP-/);
+    assert.ok(fin.uploadedAt, 'Group finalize must stamp uploadedAt');
+  }
+  // Confirm files landed inside the pre-created round subfolder (no duplicate folder created!)
+  const foldersAfterUpload = [...h.drive.folders.values()].filter(f => f.id !== 'SYNTHETIC-DRIVE-01');
+  assert.equal(foldersAfterUpload.length, 1);
+  assert.equal([...h.drive.files.values()].every(f => f.folder.id === subfolders1[0].id), true);
+
+  // G01 views G02's 2 pages and submits peer review during OPEN_ALL
+  const peerImgs = h.ok('v2_getGroupImage', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken,
+    groupId: 'G02', page: 'both'
+  });
+  assert.ok(peerImgs.page1 && peerImgs.page2);
+  const rev = h.ok('v2_submitReview', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken,
+    toGroupId: 'G02', stars: 3, comment: 'คำนวณแขนโมเมนต์ถูกต้องและเขียนละเอียดมาก',
+    submissionKey: 'openall-rev-g01-g02'
+  });
+  assert.equal(rev.accepted, true);
+  assert.match(rev.receipt, /^REV-/);
+
+  // 3) Postcheck confirmation gate: menu='identity' MUST NOT start Postcheck timer; menu='post' starts 4-min timer
+  const preConfirmSnap = h.ok('v2_studentSnapshot', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken, menu: 'identity'
+  });
+  assert.equal(preConfirmSnap.postQuiz, null, 'Identity gate must NOT start Postcheck timer');
+  const postStartSnap = h.ok('v2_studentSnapshot', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken, menu: 'post'
+  });
+  assert.ok(postStartSnap.postQuiz && postStartSnap.postQuiz.attemptId);
+  assert.equal(postStartSnap.postQuiz.deadlineAt, h.now() + 240000);
+  const postSub = h.ok('v2_submitPost', {
+    sessionId: created.sessionId, studentId: s1, claimToken: c1.claimToken,
+    attemptId: postStartSnap.postQuiz.attemptId,
+    submissionKey: 'openall-post-submit-00101',
+    answers: { 'POST-1': 'O1', 'POST-2': 'O2', 'POST-3': 'O3', 'POST-4': 'O4' },
+    selfAssess: 'INDEPENDENT', nextStep: 'พร้อมทำโจทย์สมดุลต่อการหมุนเพิ่ม'
+  });
+  assert.equal(postSub.accepted, true);
+  assert.match(postSub.receipt, /^POST-/);
+  assert.ok(postSub.submittedAtServer, 'Postcheck submission must stamp timestamp');
+
+  // 4) Creating a new OPEN_ALL round auto-archives R001 without ACTIVE_SESSION_LIVE error & creates R002 folder + tabs!
+  h.advance(60000);
+  const created2 = h.tOk('v2_createSession', { room, openAll: true, groupCount: 4 });
+  assert.equal(created2.phase, 'OPEN_ALL');
+  assert.equal(created2.tabName, 'R002');
+  const subfolders2 = [...h.drive.folders.values()].filter(f => f.id !== 'SYNTHETIC-DRIVE-01');
+  assert.equal(subfolders2.length, 2, 'New round must create a second dedicated Drive subfolder');
+  assert.match(subfolders2[1].name, /^ม\.4-1_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_R002$/);
+  const dash1 = h.tOk('v2_dashboard', { sessionId: created.sessionId });
+  assert.equal(dash1.session.phase, 'ARCHIVED');
+  assert.equal(dash1.counts.preDigitalCount, 1);
+  assert.equal(dash1.counts.postDigitalCount, 1);
+  assert.equal(dash1.counts.reviewsSubmitted, 1);
+});

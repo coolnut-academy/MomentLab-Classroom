@@ -92,7 +92,7 @@ function mlStudentSnapshotFromAuth_(auth, data, receivedAt) {
       if (row[name + '_receipt']) return;
       var key = mlQuizKey_(s, name, row.student_id);
       var state = mlParseJsonSafe_(props.getProperty(key), null);
-      if (!state && kind === name && eff === name.toUpperCase() + '_OPEN') {
+      if (!state && kind === name && (eff === name.toUpperCase() + '_OPEN' || eff === 'OPEN_ALL')) {
         state = mlOpenQuiz_(key, auth, name, receivedAt);
         row = auth.row;
       }
@@ -130,7 +130,7 @@ function mlStudentSnapshotFromAuth_(auth, data, receivedAt) {
   out.preReceipt = mlQuizReceipt_(s, row, 'pre');
   out.postReceipt = mlQuizReceipt_(s, row, 'post');
   if ((!menu || menu === 'group' || menu === 'room') &&
-      ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0) {
+      ['OPEN_ALL', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0) {
     out.group = mlStudentGroupContext_(auth.book, s, String(row.student_id), eff);
   }
   out.session = mlPublicSessionView_(s, false);
@@ -440,7 +440,7 @@ function mlSubmitQuiz_(book, data, kind, receivedAt) {
     }
     if (!previous) {
       if (!auth.isActive) fail_('SESSION_CHANGED');
-      if (s.phase === 'ARCHIVED' || (!state && s.phase !== kind.toUpperCase() + '_OPEN')) fail_('NOT_OPEN');
+      if (s.phase === 'ARCHIVED' || (!state && s.phase !== kind.toUpperCase() + '_OPEN' && s.phase !== 'OPEN_ALL')) fail_('NOT_OPEN');
       if (data.attemptId && (!state || state.id !== data.attemptId)) fail_('NOT_OPEN');
     }
     var automatic = !previous && state && receivedAt >= state.deadlineAt;
@@ -575,7 +575,7 @@ function mlSetGroupEditUnlock_(book, s, groupId, unlocked, deletedPage) {
 
 function mlCanGroupEditUpload_(s, groupId, eff) {
   if (eff === 'ARCHIVED') return false;
-  if (eff === 'GROUP_UPLOAD') return true;
+  if (eff === 'GROUP_UPLOAD' || eff === 'OPEN_ALL') return true;
   if (['GROUP_REGISTER', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED'].indexOf(eff) >= 0 && mlIsGroupEditUnlocked_(s, groupId)) {
     return true;
   }
@@ -647,7 +647,7 @@ function mlStudentGroupContext_(book, s, studentId, eff) {
     })[0] || null;
   }
 
-  if (myGroup && Boolean(s.config.optionalExtraReviews) && eff === 'PEER_REVIEW') {
+  if (myGroup && Boolean(s.config.optionalExtraReviews) && (eff === 'PEER_REVIEW' || eff === 'OPEN_ALL')) {
     var reviewedIds = {};
     mySubmittedReviews.forEach(function (r) { reviewedIds[r.toGroupId] = true; });
     extraReviewTargets = grpRows
@@ -669,8 +669,8 @@ function mlStudentGroupContext_(book, s, studentId, eff) {
       });
   }
 
-  // Feedback visible to receiving group ONLY after peer review closes (GROUP_DISCUSS or later)
-  if (myGroup && ['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0) {
+  // Feedback visible to receiving group after peer review closes, or in OPEN_ALL once this group submits its own review
+  if (myGroup && (['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0 || (eff === 'OPEN_ALL' && Boolean(mySubmittedReview)))) {
     receivedFeedback = revRows
       .filter(function (r) { return String(r.to_group_id) === myGroup.group_id && String(r.status) === 'SUBMITTED'; })
       .map(function (r) {
@@ -721,7 +721,7 @@ function mlLookupPeerMember_(book, data) {
   var auth = mlRequireStudentClaim_(book, data, false);
   var s = auth.session;
   var eff = mlEffectivePhase_(s);
-  if (eff !== 'GROUP_REGISTER' && eff !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+  if (eff !== 'GROUP_REGISTER' && eff !== 'GROUP_UPLOAD' && eff !== 'OPEN_ALL') fail_('NOT_OPEN');
   mlRateLimit_('peer_lookup', s.session_id + ':' + String(auth.row.student_id), 60, 60);
 
   var targetId = mlValidateStudentId_(data.memberStudentId);
@@ -749,7 +749,7 @@ function mlRegisterGroup_(book, data) {
   var s = auth.session;
   var repId = String(auth.row.student_id);
   var eff = mlEffectivePhase_(s);
-  if (eff !== 'GROUP_REGISTER' && eff !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+  if (eff !== 'GROUP_REGISTER' && eff !== 'GROUP_UPLOAD' && eff !== 'OPEN_ALL') fail_('NOT_OPEN');
 
   var groupId = mlCleanText_(data.groupId || '', 16).toUpperCase();
   var grpTab = mlRoundTabName_(s, 'Groups');
@@ -935,13 +935,15 @@ function mlValidateImagePayload_(data) {
   };
 }
 
-/** Get or create private round folder under school Drive root (NEVER sets public sharing). */
+/** Get or create private round folder under school Drive root named by Room + Date + Time + Round (NEVER sets public sharing). */
 function mlEnsureRoundDriveFolder_(book, session) {
   if (session.drive_folder_id) {
     try { return DriveApp.getFolderById(session.drive_folder_id); } catch (e) {}
   }
   var root = mlDriveRoot_();
-  var folderName = session.tab_name + '_' + mlRoomSafe_(session.room);
+  var roomLabel = String(session.room || 'room').replace(/[\/\\:*?"<>|]+/g, '-').trim() || 'room';
+  var dtStamp = mlBangkokDateTimeStamp_(session.created_at || mlNow_());
+  var folderName = roomLabel + '_' + dtStamp + '_' + session.tab_name;
   var it = root.getFoldersByName(folderName);
   var folder = it.hasNext() ? it.next() : root.createFolder(folderName);
   session.drive_folder_id = folder.getId();
@@ -1225,7 +1227,7 @@ function mlReopenGroupUpload_(book, data, isTeacher) {
     var active = mlGetActiveSession_(book);
     if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
     eff = mlEffectivePhase_(s);
-    if (eff !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
+    if (eff !== 'GROUP_UPLOAD' && eff !== 'OPEN_ALL') fail_('NOT_OPEN');
     grpTab = mlRoundTabName_(s, 'Groups');
     var groups = mlReadTab_(book, grpTab).map(mlHydrateGroup_);
     target = mlFindStudentGroup_(groups, String(auth.row.student_id));
@@ -1397,8 +1399,8 @@ function mlGetGroupImage_(book, data, isTeacher) {
     var myGroup = mlFindStudentGroup_(groups, String(auth.row.student_id));
     if (!myGroup) fail_('ACCESS_DENIED');
     var isOwn = myGroup.group_id === groupId;
-    var isAssignedPeer = myGroup.target_group_id === groupId && ['PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0;
-    var isOptionalPeer = Boolean(s.config.optionalExtraReviews) && eff === 'PEER_REVIEW';
+    var isAssignedPeer = myGroup.target_group_id === groupId && ['OPEN_ALL', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0;
+    var isOptionalPeer = Boolean(s.config.optionalExtraReviews) && (eff === 'PEER_REVIEW' || eff === 'OPEN_ALL');
     if (!isOwn && !isAssignedPeer && !isOptionalPeer) fail_('ACCESS_DENIED');
     if (kind === 'revision' && !isOwn) fail_('ACCESS_DENIED');
   }
@@ -1523,7 +1525,8 @@ function mlSubmitReview_(book, data) {
 
   var active = mlGetActiveSession_(book);
   if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
-  if (mlEffectivePhase_(s) !== 'PEER_REVIEW') fail_('NOT_OPEN');
+  var revEff = mlEffectivePhase_(s);
+  if (revEff !== 'PEER_REVIEW' && revEff !== 'OPEN_ALL') fail_('NOT_OPEN');
 
   var now = mlNow_();
   var reviewId = Utilities.getUuid();
@@ -2076,7 +2079,7 @@ function mlDashboard_(book, data) {
     groups: groups,
     reviews: reviews,
     canRevealPreAnswers: ['PREP', 'PRE_OPEN'].indexOf(eff) < 0,
-    canRevealPostAnswers: ['POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0
+    canRevealPostAnswers: ['OPEN_ALL', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0
   };
 }
 
@@ -2093,7 +2096,7 @@ function mlProjection_(book, data) {
   var revRows = mlReadTab_(book, mlRoundTabName_(s, 'Reviews'));
 
   var canShowPreResults = ['PREP', 'PRE_OPEN'].indexOf(eff) < 0;
-  var canShowPostResults = ['POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0 && Boolean(s.config.projectorPostAggregate);
+  var canShowPostResults = ['OPEN_ALL', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0 && Boolean(s.config.projectorPostAggregate);
   var revealStep = canShowPreResults ? Number(s.config.projectorRevealStep || 0) : 0;
 
   var fullSteps = canShowPreResults ? mlPredictSolutionSteps_(s.predict_spec) : [];

@@ -29,6 +29,7 @@ var ML_PURPOSES = ['TEST', 'PILOT', 'REAL'];
 
 var ML_PHASES = [
   'PREP',
+  'OPEN_ALL',
   'PRE_OPEN',
   'PRE_CLOSED',
   'DEMO',
@@ -144,6 +145,16 @@ function mlBangkokDateStr_(ms) {
   var m = String(d.getUTCMonth() + 1).padStart(2, '0');
   var day = String(d.getUTCDate()).padStart(2, '0');
   return y + '-' + m + '-' + day;
+}
+
+function mlBangkokDateTimeStamp_(ms) {
+  var d = new Date((ms == null ? mlNow_() : ms) + 7 * 3600000);
+  var y = d.getUTCFullYear();
+  var m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  var day = String(d.getUTCDate()).padStart(2, '0');
+  var hh = String(d.getUTCHours()).padStart(2, '0');
+  var mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return y + '-' + m + '-' + day + '_' + hh + '-' + mm;
 }
 
 function mlNormalizeRoom_(value) {
@@ -1053,9 +1064,10 @@ function mlPublicRoomsStatus_(book) {
 function mlCreateSession_(book, data) {
   mlEnsureCore_(book);
   var room = mlRequireRoom_(data.room);
-  var purpose = String(data.purpose || 'TEST').toUpperCase();
+  var openAll = Boolean(data.openAll);
+  var purpose = String(data.purpose || (openAll ? 'REAL' : 'TEST')).toUpperCase();
   if (ML_PURPOSES.indexOf(purpose) < 0) fail_('INVALID_REQUEST');
-  var label = mlCleanText_(data.label || (room.classroom + ' · ' + purpose), 80);
+  var label = mlCleanText_(data.label || (room.classroom + ' · ' + (openAll ? mlBangkokDateTimeStamp_() : purpose)), 80);
   if (!label) fail_('INVALID_REQUEST');
 
   var requestId = mlCleanText_(data.requestId || '', 100);
@@ -1133,7 +1145,7 @@ function mlCreateSession_(book, data) {
     label: label,
     room: room.classroom,
     purpose: purpose,
-    phase: 'PREP',
+    phase: openAll ? 'OPEN_ALL' : 'PREP',
     roster_count: masterStudents.length,
     present_count: null,
     created_at: now,
@@ -1279,6 +1291,13 @@ function mlCreateSession_(book, data) {
     if (!book.getSheetByName(revTab)) fail_('STORAGE_UNCONFIRMED');
     mlSaveRowIndex_(sessionId, writtenResp);
 
+    // Pre-create dedicated Drive subfolder (room + Bangkok date/time + round) immediately on round creation
+    try {
+      if (typeof mlEnsureRoundDriveFolder_ === 'function' && mlGetConfig_().driveFolderId) {
+        mlEnsureRoundDriveFolder_(book, sessionObj);
+      }
+    } catch (e) {}
+
     // Archive previous active session (if not already archived) ONLY after new round is verified
     if (prevActive && prevActive.phase !== 'ARCHIVED') {
       mlFinishDueQuizzes_(book, prevActive, true, true);
@@ -1415,7 +1434,8 @@ function mlSetPhase_(book, data) {
   var forceJump = Boolean(data.forceJump);
   if (!forceJump) {
     var allowed = {
-      PREP: ['PRE_OPEN', 'DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'ARCHIVED'],
+      PREP: ['OPEN_ALL', 'PRE_OPEN', 'DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'ARCHIVED'],
+      OPEN_ALL: ['PRE_OPEN', 'PRE_CLOSED', 'DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'],
       PRE_OPEN: ['PRE_CLOSED', 'DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
       PRE_CLOSED: ['DEMO', 'GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
       DEMO: ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'ARCHIVED'],
@@ -1492,7 +1512,7 @@ function mlUpdateSessionConfig_(book, data) {
       s.present_count = pc;
     }
   }
-  if (data.unlockPredictQ4 === true && eff === 'PRE_OPEN') {
+  if (data.unlockPredictQ4 === true && (eff === 'PRE_OPEN' || eff === 'OPEN_ALL')) {
     s.config.predictUnlocked = true;
     if (typeof mlMarkQuizChange_ === 'function') mlMarkQuizChange_();
   }
