@@ -223,16 +223,87 @@ function mlCache_() {
   return CacheService.getScriptCache();
 }
 
-function mlInvalidateMetaCache_() {
+function mlInvalidateMetaCache_(sessionId) {
+  var cache = mlCache_();
+  var keys = ['ml:v2:settings', 'ml:v2:activeSession', 'ml:v2:roomsStatus', 'ml:v2:rosterCounts'];
+  if (sessionId) keys.push('ml:v2:session:' + String(sessionId));
   try {
-    mlCache_().removeAll(['ml:v2:settings', 'ml:v2:activeSession', 'ml:v2:roomsStatus']);
+    var prevActive = mlParseJsonSafe_(cache.get('ml:v2:activeSession'), null);
+    if (prevActive && prevActive.session && prevActive.session.session_id) {
+      var prevKey = 'ml:v2:session:' + String(prevActive.session.session_id);
+      if (keys.indexOf(prevKey) < 0) keys.push(prevKey);
+    }
+  } catch (e) {}
+  try {
+    cache.removeAll(keys);
   } catch (e) {
-    try {
-      mlCache_().remove('ml:v2:settings');
-      mlCache_().remove('ml:v2:activeSession');
-      mlCache_().remove('ml:v2:roomsStatus');
-    } catch (e2) {}
+    keys.forEach(function (k) { try { cache.remove(k); } catch (e2) {} });
   }
+}
+
+function mlHeaderCacheKey_(name) {
+  return 'ml:v2:hdr:' + String(name || '');
+}
+
+function mlCachedHeaders_(sheet, name, expectedHeaders) {
+  if (!sheet || sheet.getLastRow() < 1) return [];
+  var key = mlHeaderCacheKey_(name);
+  var cached = mlParseJsonSafe_(mlCache_().get(key), null);
+  if (Array.isArray(cached) && cached.length &&
+      (!expectedHeaders || expectedHeaders.every(function (h) { return cached.indexOf(h) >= 0; }))) {
+    return cached;
+  }
+  var headers = mlSheetHeaders_(sheet);
+  if (headers.length) {
+    try { mlCache_().put(key, JSON.stringify(headers), 300); } catch (e) {}
+  }
+  return headers;
+}
+
+function mlRowHash_(sessionId, studentId) {
+  return digest_(String(sessionId) + ':' + String(studentId)).slice(0, 16);
+}
+
+function mlGetRowHint_(sessionId, studentId) {
+  var map = mlParseJsonSafe_(mlCache_().get('ml:v2:rowidx:' + String(sessionId)), null);
+  if (!map || typeof map !== 'object') return null;
+  var rowNum = Number(map[mlRowHash_(sessionId, studentId)]);
+  return rowNum >= 2 ? rowNum : null;
+}
+
+function mlSaveRowIndex_(sessionId, rows) {
+  if (!sessionId || !Array.isArray(rows) || !rows.length) return;
+  var map = {};
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (r && r.student_id && r._row >= 2) {
+      map[mlRowHash_(sessionId, r.student_id)] = r._row;
+    }
+  }
+  try { mlCache_().put('ml:v2:rowidx:' + String(sessionId), JSON.stringify(map), 300); } catch (e) {}
+}
+
+function mlClaimMetaKey_(sessionId, studentId) {
+  return 'ml:v2:cm:' + String(sessionId) + ':' + digest_(String(studentId)).slice(0, 16);
+}
+
+function mlGetClaimMeta_(sessionId, studentId) {
+  return mlParseJsonSafe_(mlCache_().get(mlClaimMetaKey_(sessionId, studentId)), null);
+}
+
+function mlCacheClaimMeta_(sessionId, row) {
+  if (!sessionId || !row || !row.student_id) return;
+  try {
+    mlCache_().put(mlClaimMetaKey_(sessionId, row.student_id), JSON.stringify({
+      resetCount: Number(row.claim_reset_count || 0),
+      active: String(row.roster_status || 'ACTIVE') === 'ACTIVE',
+      rowNum: Number(row._row || 0)
+    }), 60);
+  } catch (e) {}
+}
+
+function mlInvalidateClaimMeta_(sessionId, studentId) {
+  try { mlCache_().remove(mlClaimMetaKey_(sessionId, studentId)); } catch (e) {}
 }
 
 /** Server-side rate limiting using ScriptCache. */
@@ -280,16 +351,21 @@ function mlEnsureSheet_(book, name, headers, textCols) {
       isNew = true;
     }
   }
-  if (isNew && textCols && textCols.length && sheet.getMaxRows() > 1) {
+  if (isNew) {
     var actualHeaders = mlSheetHeaders_(sheet);
-    textCols.forEach(function (colName) {
-      var idx = actualHeaders.indexOf(colName);
-      if (idx >= 0) {
-        try {
-          sheet.getRange(2, idx + 1, Math.max(sheet.getMaxRows() - 1, 1), 1).setNumberFormat('@');
-        } catch (e) {}
-      }
-    });
+    if (actualHeaders.length) {
+      try { mlCache_().put(mlHeaderCacheKey_(name), JSON.stringify(actualHeaders), 300); } catch (e) {}
+    }
+    if (textCols && textCols.length && sheet.getMaxRows() > 1) {
+      textCols.forEach(function (colName) {
+        var idx = actualHeaders.indexOf(colName);
+        if (idx >= 0) {
+          try {
+            sheet.getRange(2, idx + 1, Math.max(sheet.getMaxRows() - 1, 1), 1).setNumberFormat('@');
+          } catch (e) {}
+        }
+      });
+    }
   }
   return sheet;
 }
@@ -344,8 +420,19 @@ function mlFormatTextCols_(sheet, headers, textCols, startRow, numRows) {
 
 /** Write batch rows to a tab (replaces body rows cleanly in one batch setValues). */
 function mlWriteTabRows_(book, name, expectedHeaders, objects, textCols) {
-  var sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
-  var headers = mlSheetHeaders_(sheet);
+  var sheet = book.getSheetByName(name);
+  var headers;
+  if (!sheet || sheet.getLastRow() < 1) {
+    sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
+    headers = mlCachedHeaders_(sheet, name, expectedHeaders);
+  } else {
+    headers = mlCachedHeaders_(sheet, name, expectedHeaders);
+    var missing = expectedHeaders.filter(function (h) { return headers.indexOf(h) < 0; });
+    if (missing.length) {
+      sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
+      headers = mlCachedHeaders_(sheet, name, expectedHeaders);
+    }
+  }
   var neededRows = objects.length + 1;
   var prevMax = sheet.getMaxRows();
   if (neededRows > prevMax) {
@@ -373,13 +460,13 @@ function mlUpsertTabRow_(book, name, expectedHeaders, matchFn, obj, textCols) {
   var headers;
   if (!sheet || sheet.getLastRow() < 1) {
     sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
-    headers = mlSheetHeaders_(sheet);
+    headers = mlCachedHeaders_(sheet, name, expectedHeaders);
   } else {
-    headers = mlSheetHeaders_(sheet);
+    headers = mlCachedHeaders_(sheet, name, expectedHeaders);
     var missing = expectedHeaders.filter(function (h) { return headers.indexOf(h) < 0; });
     if (missing.length) {
       sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
-      headers = mlSheetHeaders_(sheet);
+      headers = mlCachedHeaders_(sheet, name, expectedHeaders);
     }
   }
   var targetRow = obj._row || 0;
@@ -404,6 +491,9 @@ function mlUpsertTabRow_(book, name, expectedHeaders, matchFn, obj, textCols) {
   });
   sheet.getRange(targetRow, 1, 1, headers.length).setValues([rowValues]);
   obj._row = targetRow;
+  if (name === ML_TABS.sessions || name === ML_TABS.settings) {
+    mlInvalidateMetaCache_(obj && obj.session_id);
+  }
   return targetRow;
 }
 
@@ -412,13 +502,13 @@ function mlAppendTabRow_(book, name, expectedHeaders, obj, textCols) {
   var headers;
   if (!sheet || sheet.getLastRow() < 1) {
     sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
-    headers = mlSheetHeaders_(sheet);
+    headers = mlCachedHeaders_(sheet, name, expectedHeaders);
   } else {
-    headers = mlSheetHeaders_(sheet);
+    headers = mlCachedHeaders_(sheet, name, expectedHeaders);
     var missing = expectedHeaders.filter(function (h) { return headers.indexOf(h) < 0; });
     if (missing.length) {
       sheet = mlEnsureSheet_(book, name, expectedHeaders, textCols);
-      headers = mlSheetHeaders_(sheet);
+      headers = mlCachedHeaders_(sheet, name, expectedHeaders);
     }
   }
   var targetRow = Math.max(sheet.getLastRow() + 1, 2);
@@ -432,6 +522,9 @@ function mlAppendTabRow_(book, name, expectedHeaders, obj, textCols) {
     return mlCellForSheet_(Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : null);
   });
   sheet.getRange(targetRow, 1, 1, headers.length).setValues([rowValues]);
+  if (name === ML_TABS.sessions || name === ML_TABS.settings) {
+    mlInvalidateMetaCache_(obj && obj.session_id);
+  }
   return targetRow;
 }
 
@@ -463,7 +556,7 @@ function mlInitSchema_(book, dryRun) {
   });
   if (!dryRun) {
     var cfg = mlGetConfig_();
-    var settings = mlGetSettingsMap_(book);
+    var settings = mlGetSettingsMap_(book, true);
     if (!settings.schema_version) mlSetSetting_(book, 'schema_version', ML_SCHEMA_VERSION);
     if (!settings.config_version) mlSetSetting_(book, 'config_version', ML_CONFIG_VERSION);
     if (!settings.max_sessions) mlSetSetting_(book, 'max_sessions', String(cfg.maxSessions));
@@ -489,12 +582,17 @@ function mlEnsureCore_(book) {
   }
 }
 
-function mlGetSettingsMap_(book) {
+function mlGetSettingsMap_(book, skipCache) {
+  if (!skipCache) {
+    var cached = mlParseJsonSafe_(mlCache_().get('ml:v2:settings'), null);
+    if (cached && typeof cached === 'object') return cached;
+  }
   var rows = mlReadTab_(book, ML_TABS.settings);
   var map = {};
   rows.forEach(function (r) {
     if (r.key) map[String(r.key)] = r.value == null ? '' : String(r.value);
   });
+  try { mlCache_().put('ml:v2:settings', JSON.stringify(map), 20); } catch (e) {}
   return map;
 }
 
@@ -527,10 +625,10 @@ function mlAudit_(book, sessionId, actorRole, action, entityKey, detail) {
   // Check-ins can run concurrently. Let Sheets allocate the append position so
   // two writers never race on the same getLastRow() + 1.
   var sheet = book.getSheetByName(ML_TABS.audit);
-  var headers = mlSheetHeaders_(sheet);
-  if (ML_HEADERS.audit.some(function (h) { return headers.indexOf(h) < 0; })) {
+  var headers = sheet ? mlCachedHeaders_(sheet, ML_TABS.audit, ML_HEADERS.audit) : [];
+  if (!sheet || ML_HEADERS.audit.some(function (h) { return headers.indexOf(h) < 0; })) {
     sheet = mlEnsureSheet_(book, ML_TABS.audit, ML_HEADERS.audit, ['event_id', 'session_id', 'entity_key']);
-    headers = mlSheetHeaders_(sheet);
+    headers = mlCachedHeaders_(sheet, ML_TABS.audit, ML_HEADERS.audit);
   }
   sheet.appendRow(headers.map(function (h) {
     return mlCellForSheet_(Object.prototype.hasOwnProperty.call(entry, h) ? entry[h] : null);
@@ -671,21 +769,39 @@ function mlAllSessions_(book) {
   return mlReadTab_(book, ML_TABS.sessions).map(mlHydrateSession_);
 }
 
-function mlFindSession_(book, sessionId) {
+function mlFindSession_(book, sessionId, skipCache) {
   if (!sessionId) return null;
+  var sid = String(sessionId);
+  if (!skipCache) {
+    var cached = mlParseJsonSafe_(mlCache_().get('ml:v2:session:' + sid), null);
+    if (cached && cached.session_id === sid) return cached;
+  }
   var all = mlReadTab_(book, ML_TABS.sessions);
   for (var i = 0; i < all.length; i++) {
-    if (String(all[i].session_id) === String(sessionId)) return mlHydrateSession_(all[i]);
+    if (String(all[i].session_id) === sid) {
+      var hydrated = mlHydrateSession_(all[i]);
+      try { mlCache_().put('ml:v2:session:' + sid, JSON.stringify(hydrated), 20); } catch (e) {}
+      return hydrated;
+    }
   }
   return null;
 }
 
-function mlGetActiveSession_(book) {
-  var settings = mlGetSettingsMap_(book);
+function mlGetActiveSession_(book, skipCache) {
+  if (!skipCache) {
+    var cached = mlParseJsonSafe_(mlCache_().get('ml:v2:activeSession'), null);
+    if (cached && Object.prototype.hasOwnProperty.call(cached, 'session')) {
+      return cached.session;
+    }
+  }
+  var settings = mlGetSettingsMap_(book, skipCache);
   var id = settings.active_session_id;
-  if (!id) return null;
-  var s = mlFindSession_(book, id);
-  if (!s || s.lifecycle_status !== 'READY') return null;
+  var s = null;
+  if (id) {
+    var found = mlFindSession_(book, id, skipCache);
+    if (found && found.lifecycle_status === 'READY') s = found;
+  }
+  try { mlCache_().put('ml:v2:activeSession', JSON.stringify({ session: s }), 20); } catch (e) {}
   return s;
 }
 
@@ -826,13 +942,15 @@ function mlValidateRosterImport_(book, data) {
       return { studentId: r.student_id, studentNo: r.student_no, classroom: r.classroom, active: r.active, firstName: r.first_name, lastName: r.last_name };
     }),
     commitHash: commitToken,
-    normalized: normalized
+    normalized: normalized,
+    existingRows: existingRows
   };
 }
 
 function mlImportRosterPreview_(book, data) {
   var res = mlValidateRosterImport_(book, data);
   delete res.normalized;
+  delete res.existingRows;
   return res;
 }
 
@@ -841,7 +959,7 @@ function mlImportRosterCommit_(book, data) {
   if (!res.valid) fail_('INVALID_ROSTER_FORMAT');
   if (data.commitHash && data.commitHash !== res.commitHash) fail_('ROSTER_PREVIEW_MISMATCH');
 
-  var existing = mlReadTab_(book, ML_TABS.students);
+  var existing = res.existingRows || mlReadTab_(book, ML_TABS.students);
   var byId = {};
   existing.forEach(function (r) {
     var sid = mlNormalizeRosterStudentId_(r.student_id);
@@ -882,7 +1000,11 @@ function mlImportRosterCommit_(book, data) {
   };
 }
 
-function mlGetRosterCountsByRoom_(book) {
+function mlGetRosterCountsByRoom_(book, skipCache) {
+  if (!skipCache) {
+    var cached = mlParseJsonSafe_(mlCache_().get('ml:v2:rosterCounts'), null);
+    if (cached && typeof cached === 'object') return cached;
+  }
   mlEnsureCore_(book);
   var rows = mlReadTab_(book, ML_TABS.students);
   var counts = {};
@@ -892,6 +1014,7 @@ function mlGetRosterCountsByRoom_(book) {
       counts[String(r.classroom)] = (counts[String(r.classroom)] || 0) + 1;
     }
   });
+  try { mlCache_().put('ml:v2:rosterCounts', JSON.stringify(counts), 60); } catch (e) {}
   return counts;
 }
 
@@ -921,8 +1044,8 @@ function mlPublicRoomsStatus_(book) {
     activeSession: activeView,
     rooms: rooms
   };
-  // Public metadata only. A phase/config change also invalidates this short cache.
-  try { mlCache_().put('ml:v2:roomsStatus', JSON.stringify(status), 3); } catch (e) {}
+  // Public metadata only. A phase/config change immediately invalidates this cache.
+  try { mlCache_().put('ml:v2:roomsStatus', JSON.stringify(status), 15); } catch (e) {}
   return status;
 }
 
@@ -948,7 +1071,7 @@ function mlCreateSession_(book, data) {
   }
 
   // Enforce no switching while an existing active session is accepting live responses
-  var prevActive = mlGetActiveSession_(book);
+  var prevActive = mlGetActiveSession_(book, true);
   if (prevActive) {
     var prevEff = mlEffectivePhase_(prevActive);
     if (ML_LIVE_ACCEPTING_PHASES.indexOf(prevEff) >= 0) {
@@ -957,7 +1080,7 @@ function mlCreateSession_(book, data) {
   }
 
   // Check session cap (default 10 total across rooms; never auto-delete)
-  var settings = mlGetSettingsMap_(book);
+  var settings = mlGetSettingsMap_(book, true);
   var maxSessions = mlParseNullableNum_(settings.max_sessions) || mlGetConfig_().maxSessions || ML_DEFAULT_MAX_SESSIONS;
   var readyCount = sessions.filter(function (s) { return s.lifecycle_status === 'READY'; }).length;
   if (readyCount >= maxSessions) fail_('SESSION_CAP_REACHED');
@@ -1150,9 +1273,11 @@ function mlCreateSession_(book, data) {
     mlWriteTabRows_(book, grpTab, ML_ROUND_HEADERS.groups, groupRows, ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
 
     // Validate created tabs & counts before flipping active pointer
-    if (mlReadTab_(book, respTab).length !== masterStudents.length) fail_('STORAGE_UNCONFIRMED');
+    var writtenResp = mlReadTab_(book, respTab);
+    if (writtenResp.length !== masterStudents.length) fail_('STORAGE_UNCONFIRMED');
     if (mlReadTab_(book, grpTab).length !== groupCount) fail_('STORAGE_UNCONFIRMED');
     if (!book.getSheetByName(revTab)) fail_('STORAGE_UNCONFIRMED');
+    mlSaveRowIndex_(sessionId, writtenResp);
 
     // Archive previous active session (if not already archived) ONLY after new round is verified
     if (prevActive && prevActive.phase !== 'ARCHIVED') {
@@ -1214,7 +1339,8 @@ function mlRecoverFailedSession_(book, data) {
 
 function mlListSessions_(book, data) {
   var all = mlAllSessions_(book);
-  var activeId = mlGetSettingsMap_(book).active_session_id || '';
+  var settings = mlGetSettingsMap_(book);
+  var activeId = settings.active_session_id || '';
   var roomFilter = data && data.room ? mlNormalizeRoom_(data.room) : null;
   var purposeFilter = data && data.purpose ? String(data.purpose).toUpperCase() : '';
   var list = all.filter(function (s) {
@@ -1223,7 +1349,7 @@ function mlListSessions_(book, data) {
     return true;
   });
   list.sort(function (a, b) { return b.round_no - a.round_no; });
-  var maxSessions = mlParseNullableNum_(mlGetSettingsMap_(book).max_sessions) || mlGetConfig_().maxSessions || ML_DEFAULT_MAX_SESSIONS;
+  var maxSessions = mlParseNullableNum_(settings.max_sessions) || mlGetConfig_().maxSessions || ML_DEFAULT_MAX_SESSIONS;
   var readyCount = all.filter(function (s) { return s.lifecycle_status === 'READY'; }).length;
   return {
     activeSessionId: activeId,
@@ -1322,6 +1448,12 @@ function mlSetPhase_(book, data) {
   s.config.timerPausedRemainingMs = null;
   s.config.timerDurationMs = timerMs;
   s.phase_deadline = timerMs ? now + timerMs : null;
+  if (data.projectorMode !== undefined) {
+    var modes = ['STATUS', 'PREDICT', 'PRE_DIST', 'GROUP', 'POST_DIST'];
+    if (modes.indexOf(String(data.projectorMode)) >= 0) {
+      s.config.projectorMode = String(data.projectorMode);
+    }
+  }
   if (target === 'ARCHIVED') s.archived_at = now;
 
   mlUpsertTabRow_(book, ML_TABS.sessions, ML_HEADERS.sessions, function (r) {
@@ -1362,6 +1494,7 @@ function mlUpdateSessionConfig_(book, data) {
   }
   if (data.unlockPredictQ4 === true && eff === 'PRE_OPEN') {
     s.config.predictUnlocked = true;
+    if (typeof mlMarkQuizChange_ === 'function') mlMarkQuizChange_();
   }
   if (data.optionalExtraReviews !== undefined) {
     s.config.optionalExtraReviews = Boolean(data.optionalExtraReviews);
@@ -1458,35 +1591,42 @@ function mlUpdateSessionConfig_(book, data) {
   return mlPublicSessionView_(s, true);
 }
 
-/** Read a response by student ID. Signed row numbers are hints only: a sorted
+/** Read a response by student ID. Signed/cached row numbers are hints only: a sorted
  * sheet must never allow access to the wrong student's answers. */
-function mlStudentRecord_(book, session, studentId, rowHint) {
+function mlStudentRecord_(book, session, studentId, rowHint, allowSingleRow) {
   var tab = mlRoundTabName_(session, 'Responses');
   var auth = { book: book, session: session, respTab: tab, isActive: true };
   function matches(row) {
     return String(row.session_id) === session.session_id && String(row.student_id) === studentId;
   }
-  if (rowHint >= 2) {
+  var useSingle = allowSingleRow !== false && (rowHint >= 2 || allowSingleRow === true);
+  var effectiveHint = rowHint >= 2 ? rowHint : (allowSingleRow === true ? mlGetRowHint_(session.session_id, studentId) : null);
+  if (useSingle && effectiveHint >= 2) {
     auth.sheet = book.getSheetByName(tab);
-    if (auth.sheet && rowHint <= auth.sheet.getLastRow()) {
-      auth.headers = mlSheetHeaders_(auth.sheet);
-      var values = auth.sheet.getRange(rowHint, 1, 1, auth.headers.length).getValues()[0];
-      var row = mlRowFromValues_(auth.headers, values, rowHint);
-      if (matches(row)) {
-        auth.row = row;
-        auth.rows = [row];
-        return auth;
+    if (auth.sheet && effectiveHint <= auth.sheet.getLastRow()) {
+      auth.headers = mlCachedHeaders_(auth.sheet, tab, ML_ROUND_HEADERS.responses);
+      if (auth.headers.length) {
+        var values = auth.sheet.getRange(effectiveHint, 1, 1, auth.headers.length).getValues()[0];
+        var row = mlRowFromValues_(auth.headers, values, effectiveHint);
+        if (matches(row)) {
+          auth.row = row;
+          auth.rows = [row];
+          mlCacheClaimMeta_(session.session_id, row);
+          return auth;
+        }
       }
     }
   }
   auth.rows = mlReadTab_(book, tab, auth);
+  mlSaveRowIndex_(session.session_id, auth.rows);
   auth.row = auth.rows.find(matches);
+  if (auth.row) mlCacheClaimMeta_(session.session_id, auth.row);
   return auth;
 }
 
 /** Both steps recheck the active room, PIN and roster. Shared devices and
  * clients without an identifier must not share a tiny anonymous quota. */
-function mlIdentityContext_(book, data, action) {
+function mlIdentityContext_(book, data, action, needAllRows) {
   mlRateLimit_(action + '_global', 'all', 300, 60);
   var room = mlRequireRoom_(data.room);
   var studentId = mlValidateStudentId_(data.studentId);
@@ -1500,13 +1640,13 @@ function mlIdentityContext_(book, data, action) {
     if (!pin || !equal_(pin, active.join_pin)) fail_('INVALID_PIN');
   }
 
-  var auth = mlStudentRecord_(book, active, studentId);
+  var auth = mlStudentRecord_(book, active, studentId, null, !needAllRows);
   if (!auth.row || String(auth.row.roster_status || 'ACTIVE') !== 'ACTIVE') fail_('INVALID_STUDENT');
   return auth;
 }
 
 function mlLookupStudent_(book, data) {
-  var auth = mlIdentityContext_(book, data, 'lookup');
+  var auth = mlIdentityContext_(book, data, 'lookup', false);
   var active = auth.session;
   var found = auth.row;
   return {
@@ -1602,7 +1742,7 @@ function mlConfirmIdentity_(book, data, receivedAt) {
   var lock = editing ? LockService.getScriptLock() : null;
   if (lock && !lock.tryLock(20000)) fail_('BUSY');
   try {
-    var auth = mlIdentityContext_(book, data, 'confirm');
+    var auth = mlIdentityContext_(book, data, 'confirm', editing);
     var found = auth.row;
     var active = auth.session;
     var studentId = String(found.student_id);
@@ -1616,8 +1756,9 @@ function mlConfirmIdentity_(book, data, receivedAt) {
     found.claim_hash = digest_(token);
     found.claim_expires_at = expiresAt;
     mlPatchStudentFields_(auth, ['attendance_status', 'claim_hash', 'claim_expires_at']);
+    mlCacheClaimMeta_(active.session_id, found);
     mlAudit_(book, active.session_id, 'student', 'CONFIRM_IDENTITY', studentId, { edited: editing, dupNo: duplicateNo });
-    SpreadsheetApp.flush();
+    if (editing) SpreadsheetApp.flush();
   } finally {
     if (lock) lock.releaseLock();
   }
@@ -1660,7 +1801,7 @@ function mlRequireStudentClaim_(book, data, allowArchivedRead, singleStudent) {
     if (reqRoom.classroom !== session.room) fail_('INVALID_ROOM');
   }
 
-  var auth = mlStudentRecord_(book, session, studentId, singleStudent && signed ? Number(signed[3]) : null);
+  var auth = mlStudentRecord_(book, session, studentId, singleStudent && signed ? Number(signed[3]) : null, Boolean(singleStudent));
   auth.isActive = isActive;
   var found = auth.row;
   if (!found || String(found.roster_status || 'ACTIVE') !== 'ACTIVE') fail_('CLAIM_INVALID');
@@ -1673,6 +1814,33 @@ function mlRequireStudentClaim_(book, data, allowArchivedRead, singleStudent) {
     if (!(mlParseNullableNum_(found.claim_expires_at) > mlNow_())) fail_('CLAIM_EXPIRED');
   }
   return auth;
+}
+
+/** Fast cache-backed claim verifier for hot draft writes (zero Sheets reads when warm;
+ * falls back to full mlRequireStudentClaim_ on any cache miss; immediately invalidated on resetClaim). */
+function mlFastVerifyDraftClaim_(data) {
+  var sessionId = String(data && data.sessionId || '');
+  var studentId = mlValidateStudentId_(data && data.studentId);
+  var claimToken = String(data && data.claimToken || '');
+  var signed = /^(S\.(\d{1,13})\.(\d{1,6})\.[a-f0-9]{32})\.([a-f0-9]{64})$/.exec(claimToken);
+  if (!sessionId || !signed) return null;
+  var cache = mlCache_();
+  var session = mlParseJsonSafe_(cache.get('ml:v2:session:' + sessionId), null);
+  var settings = mlParseJsonSafe_(cache.get('ml:v2:settings'), null);
+  var meta = mlGetClaimMeta_(sessionId, studentId);
+  if (!session || session.session_id !== sessionId || !settings || !meta) return null;
+  if (session.lifecycle_status !== 'READY' || String(settings.active_session_id || '') !== sessionId) {
+    fail_('SESSION_CHANGED');
+  }
+  if (data.room) {
+    var reqRoom = mlRequireRoom_(data.room);
+    if (reqRoom.classroom !== session.room) fail_('INVALID_ROOM');
+  }
+  if (!meta.active) fail_('CLAIM_INVALID');
+  var synthRow = { session_id: sessionId, student_id: studentId, claim_reset_count: meta.resetCount };
+  if (!equal_(mlClaimSignature_(synthRow, signed[1]), signed[4])) fail_('CLAIM_INVALID');
+  if (Number(signed[2]) <= mlNow_()) fail_('CLAIM_EXPIRED');
+  return { session: session, studentId: studentId, rowNum: meta.rowNum };
 }
 
 /** Teacher revocation invalidates all existing logins, preserving submitted answers. */
@@ -1694,6 +1862,7 @@ function mlResetClaim_(book, data) {
   found.updated_at = mlIso_();
 
   mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, found, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
+  mlInvalidateClaimMeta_(s.session_id, studentId);
   if (typeof mlMarkQuizChange_ === 'function') mlMarkQuizChange_();
   mlAudit_(book, s.session_id, 'teacher', 'RESET_CLAIM', studentId, { count: found.claim_reset_count });
   SpreadsheetApp.flush();

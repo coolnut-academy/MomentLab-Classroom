@@ -164,3 +164,128 @@ test('30 students plus 10 parallel clients sharing one student ID keep one deadl
     assert.equal(postReceipt.receipt, postReceipts.get(client.studentId));
   });
 });
+
+test('39-student (ม.4/4) emergency performance invariants: zero-Sheet warm drafts, instant revocation, single-read roster/images & 10-group upload', async t => {
+  const h = createV2Harness();
+  const room = 'ม.4/4', joinPin = '9444';
+  const rows = createSyntheticRoster(room, 39, 40401);
+  h.tOk('v2_schemaInit', { dryRun: false });
+  const { commitHash } = h.tOk('v2_importRosterPreview', { rows, mode: 'merge' });
+
+  // Roster commit must read ML_Students only ONCE (not twice).
+  h.book.resetStats();
+  h.tOk('v2_importRosterCommit', { rows, mode: 'merge', commitHash });
+  assert.equal(h.book.stats.tabReads.ML_Students, 1, 'v2_importRosterCommit should read ML_Students only once');
+
+  const { sessionId } = h.tOk('v2_createSession', { room, purpose: 'TEST', requirePin: true, joinPin, groupCount: 10 });
+  h.tOk('v2_setPhase', { sessionId, phase: 'PRE_OPEN' });
+  h.advance(1000);
+
+  const rpc = await localEndpoint(t, h);
+  const ok = async (action, data) => {
+    const result = await rpc(action, data);
+    assert.equal(result.ok, true, `${action}: ${result.code}`);
+    return result.data;
+  };
+  const wave = async (label, inputs, run) => {
+    const ms = [];
+    const results = await Promise.all(inputs.map(async input => {
+      const start = performance.now();
+      const result = await run(input);
+      ms.push(Math.round(performance.now() - start));
+      return result;
+    }));
+    ms.sort((a, b) => a - b);
+    const pct = p => ms[Math.ceil(ms.length * p) - 1];
+    t.diagnostic(`39-student ${label} (n=${ms.length}) p50=${pct(.50)}ms p95=${pct(.95)}ms max=${pct(1)}ms`);
+    return results;
+  };
+
+  // Warm metadata cache once, then measure 39 concurrent joins.
+  await ok('v2_roomsStatus', {});
+  h.book.resetStats();
+  const clients = await wave('lookup + confirm', rows.map(r => r.student_id), async studentId => {
+    await ok('v2_lookupStudent', { room, studentId, joinPin });
+    const { claimToken, snapshot } = await ok('v2_confirmIdentity', { room, studentId, joinPin, menu: 'pre' });
+    return { sessionId, studentId, claimToken, attemptId: snapshot.preQuiz.attemptId, menu: 'pre' };
+  });
+  assert.equal(h.book.stats.tabReads.ML_Settings || 0, 0, 'Warm joins should not re-read ML_Settings');
+  assert.equal(h.book.stats.tabReads.ML_Sessions || 0, 0, 'Warm joins should not re-read ML_Sessions');
+  assert.equal(h.book.stats.tabReads.ML_Audit || 0, 0, 'Audit append should use cached headers');
+
+  // 39 concurrent warm quiz draft writes must perform ZERO Google Sheets reads!
+  h.book.resetStats();
+  await wave('warm batched drafts', clients, client =>
+    ok('v2_saveQuizDraft', {
+      sessionId: client.sessionId,
+      studentId: client.studentId,
+      claimToken: client.claimToken,
+      kind: 'pre',
+      attemptId: client.attemptId,
+      patch: { 'PRE-1': 'O1', 'PRE-2': 'O2', 'PRE-3': 'O3', predictPositionCm: 65, predictReason: 'สมดุลโมเมนต์' }
+    })
+  );
+  assert.deepEqual(h.book.stats.tabReads, {}, 'Warm v2_saveQuizDraft must perform ZERO Google Sheets reads');
+
+  // Teacher claim revocation must IMMEDIATELY invalidate the warm draft cache!
+  h.tOk('v2_resetClaim', { sessionId, studentId: clients[0].studentId });
+  const revokedRes = await rpc('v2_saveQuizDraft', {
+    sessionId: clients[0].sessionId,
+    studentId: clients[0].studentId,
+    claimToken: clients[0].claimToken,
+    kind: 'pre',
+    attemptId: clients[0].attemptId,
+    patch: { 'PRE-1': 'O2' }
+  });
+  assert.equal(revokedRes.ok, false);
+  assert.equal(revokedRes.code, 'CLAIM_INVALID');
+
+  // Re-confirm student 0 so all 39 can submit Precheck concurrently.
+  const re0 = await ok('v2_confirmIdentity', { room, studentId: clients[0].studentId, joinPin, menu: 'pre' });
+  clients[0].claimToken = re0.claimToken;
+  clients[0].attemptId = re0.snapshot.preQuiz.attemptId;
+
+  const preReceipts = await wave('39 concurrent Precheck submits', clients, client =>
+    ok('v2_submitPre', {
+      sessionId: client.sessionId,
+      studentId: client.studentId,
+      claimToken: client.claimToken,
+      attemptId: client.attemptId,
+      submissionKey: `synthetic-m44-pre-${client.studentId}`,
+      answers: { 'PRE-1': 'O1', 'PRE-2': 'O2', 'PRE-3': 'O3' },
+      predictPositionCm: 65,
+      predictReason: 'สมดุลโมเมนต์'
+    })
+  );
+  assert.equal(new Set(preReceipts.map(r => r.receipt)).size, 39);
+
+  // Move to GROUP_UPLOAD, register 1 group, upload 2 pages, and verify single-read v2_getGroupImage.
+  h.tOk('v2_setPhase', { sessionId, phase: 'GROUP_UPLOAD' });
+  const g1Members = clients.slice(0, 4).map(c => c.studentId);
+  await ok('v2_registerGroup', {
+    sessionId, studentId: clients[0].studentId, claimToken: clients[0].claimToken,
+    groupId: 'G01', memberIds: g1Members
+  });
+  const jpeg = Buffer.from([
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+    0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, ...Buffer.from('PERF-TEST-IMG'), 0xFF, 0xD9
+  ]).toString('base64');
+  for (const page of [1, 2]) {
+    const up = h.apiUpload('v2_uploadGroupPage', {
+      sessionId, studentId: clients[0].studentId, claimToken: clients[0].claimToken,
+      page, mimeType: 'image/jpeg', base64Data: jpeg, uploadKey: `m44-g01-p${page}-key`
+    });
+    assert.equal(up.ok, true);
+    assert.equal(Array.isArray(up.data.pagesUploaded), true);
+  }
+  assert.equal(h.drive.lockHeldDuringDriveCreate, false);
+
+  h.book.resetStats();
+  const imgRes = await ok('v2_getGroupImage', {
+    sessionId, studentId: clients[0].studentId, claimToken: clients[0].claimToken,
+    groupId: 'G01', page: 'both'
+  });
+  assert.ok(imgRes.page1 && imgRes.page2);
+  assert.equal(h.book.stats.tabReads.R001_Groups, 1, 'v2_getGroupImage must read Groups tab only ONCE');
+  assert.equal(h.book.stats.tabReads.R001_Responses, 1, 'v2_getGroupImage must read only 1 student row');
+});

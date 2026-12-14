@@ -172,10 +172,10 @@ function mlDownloadText(filename, content, mime = 'text/plain;charset=utf-8') {
 }
 
 /**
- * Client-side worksheet image compression (JPEG/WebP, long side <= 1800px, target <= 1 MB, hard cap 2 MB).
- * Keeps handwriting legible while staying well under GAS upload limits.
+ * Client-side worksheet image compression (JPEG, long side <= 1500px, target 300-450 KB, hard cap 2 MB).
+ * Preserves Thai handwriting readability on A4 worksheets while cutting GAS upload/view latency 2-3x.
  */
-async function compressWorksheetImage(file, maxSide = 1800, targetBytes = 950000) {
+async function compressWorksheetImage(file, maxSide = 1500, targetBytes = 420000) {
   if (!file) throw new Error('INVALID_IMAGE');
   const mimeLower = String(file.type || '').toLowerCase();
   if (mimeLower && !mimeLower.startsWith('image/')) {
@@ -197,26 +197,36 @@ async function compressWorksheetImage(file, maxSide = 1800, targetBytes = 950000
     el.src = dataUrl;
   });
 
-  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || img.width || 1, img.naturalHeight || img.height || 1));
-  const width = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
-  const height = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+  const srcW = img.naturalWidth || img.width || 1;
+  const srcH = img.naturalHeight || img.height || 1;
+  const encodeAt = (sideLimit, qualities) => {
+    const scale = Math.min(1, sideLimit / Math.max(srcW, srcH));
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    let url = '';
+    let bytes = 0;
+    for (const q of qualities) {
+      url = canvas.toDataURL('image/jpeg', q);
+      const b64 = url.split(',')[1] || '';
+      bytes = Math.floor(b64.length * 0.75);
+      if (bytes <= targetBytes) break;
+    }
+    return { outUrl: url, sizeBytes: bytes, width: w, height: h };
+  };
 
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
-  ctx.drawImage(img, 0, 0, width, height);
-
-  let outUrl = '';
-  let sizeBytes = 0;
-  for (const quality of [0.86, 0.76, 0.66, 0.56]) {
-    outUrl = canvas.toDataURL('image/jpeg', quality);
-    const b64 = outUrl.split(',')[1] || '';
-    sizeBytes = Math.floor(b64.length * 0.75);
-    if (sizeBytes <= targetBytes) break;
+  let res = encodeAt(maxSide, [0.78, 0.70, 0.62, 0.55]);
+  // Adaptive second pass if a dense photo still exceeds ~480 KB, keeping handwriting crisp
+  if (res.sizeBytes > Math.max(targetBytes * 1.15, 480000) && maxSide > 1240) {
+    res = encodeAt(1240, [0.68, 0.60, 0.54]);
   }
+  const { outUrl, sizeBytes, width, height } = res;
 
   if (sizeBytes > 2 * 1024 * 1024) {
     throw new Error('IMAGE_TOO_LARGE');
@@ -236,7 +246,7 @@ async function compressWorksheetImage(file, maxSide = 1800, targetBytes = 950000
  * Rotate a dataUrl image cleanly by -90 deg (left) or +90 deg (right) for portrait/landscape correction.
  * Swaps width & height accurately without cropping or stretching, re-compresses to JPEG <= targetBytes.
  */
-async function rotateDataUrl90(dataUrl, direction = 1, maxSide = 1800, targetBytes = 950000) {
+async function rotateDataUrl90(dataUrl, direction = 1, maxSide = 1500, targetBytes = 420000) {
   if (!dataUrl) throw new Error('INVALID_IMAGE');
   const img = await new Promise((resolve, reject) => {
     const el = new Image();
@@ -247,29 +257,35 @@ async function rotateDataUrl90(dataUrl, direction = 1, maxSide = 1800, targetByt
 
   const srcW = img.naturalWidth || img.width || 640;
   const srcH = img.naturalHeight || img.height || 420;
-  const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
-  const drawW = Math.max(1, Math.round(srcW * scale));
-  const drawH = Math.max(1, Math.round(srcH * scale));
+  const rotateAt = (sideLimit, qualities) => {
+    const scale = Math.min(1, sideLimit / Math.max(srcW, srcH));
+    const drawW = Math.max(1, Math.round(srcW * scale));
+    const drawH = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = drawH;
+    canvas.height = drawW;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((direction >= 0 ? 1 : -1) * Math.PI / 2);
+    ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+    let url = '';
+    let bytes = 0;
+    for (const q of qualities) {
+      url = canvas.toDataURL('image/jpeg', q);
+      const b64 = url.split(',')[1] || '';
+      bytes = Math.floor(b64.length * 0.75);
+      if (bytes <= targetBytes) break;
+    }
+    return { outUrl: url, sizeBytes: bytes, width: canvas.width, height: canvas.height };
+  };
 
-  // Rotated 90 deg swaps canvas width and height
-  const canvas = document.createElement('canvas');
-  canvas.width = drawH;
-  canvas.height = drawW;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.translate(canvas.width / 2, canvas.height / 2);
-  ctx.rotate((direction >= 0 ? 1 : -1) * Math.PI / 2);
-  ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
-
-  let outUrl = '';
-  let sizeBytes = 0;
-  for (const quality of [0.88, 0.78, 0.68, 0.58]) {
-    outUrl = canvas.toDataURL('image/jpeg', quality);
-    const b64 = outUrl.split(',')[1] || '';
-    sizeBytes = Math.floor(b64.length * 0.75);
-    if (sizeBytes <= targetBytes) break;
+  let res = rotateAt(maxSide, [0.78, 0.70, 0.62, 0.55]);
+  if (res.sizeBytes > Math.max(targetBytes * 1.15, 480000) && maxSide > 1240) {
+    res = rotateAt(1240, [0.68, 0.60, 0.54]);
   }
+  const { outUrl, sizeBytes, width, height } = res;
   if (sizeBytes > 2 * 1024 * 1024) throw new Error('IMAGE_TOO_LARGE');
 
   return {
@@ -277,8 +293,8 @@ async function rotateDataUrl90(dataUrl, direction = 1, maxSide = 1800, targetByt
     base64Data: outUrl.split(',')[1],
     dataUrl: outUrl,
     sizeBytes,
-    width: canvas.width,
-    height: canvas.height
+    width,
+    height
   };
 }
 

@@ -44,7 +44,7 @@ function mlOpenQuiz_(key, auth, kind, receivedAt) {
       if (Number(props.getProperty('ml:lastQuizChange')) >= receivedAt) {
         var current = mlGetActiveSession_(auth.book);
         if (!current || current.session_id !== auth.session.session_id || current.phase !== auth.session.phase) fail_('BUSY');
-        var fresh = mlStudentRecord_(auth.book, current, String(auth.row.student_id), auth.row._row).row;
+        var fresh = mlStudentRecord_(auth.book, current, String(auth.row.student_id), auth.row._row, true).row;
         if (!fresh || Number(fresh.claim_reset_count || 0) !== Number(auth.row.claim_reset_count || 0)) fail_('CLAIM_INVALID');
         if (fresh[kind + '_receipt']) {
           auth.row = fresh;
@@ -54,6 +54,7 @@ function mlOpenQuiz_(key, auth, kind, receivedAt) {
       var now = mlNow_();
       state = { id: mlShortId_(), startedAt: now, deadlineAt: now + ML_INDIVIDUAL_QUIZ_MS, draft: { answers: {} } };
       props.setProperty(key, JSON.stringify(state));
+      try { mlCache_().remove('ml:v2:quizEmpty:' + auth.session.session_id); } catch (e) {}
     }
     return state;
   });
@@ -115,7 +116,7 @@ function mlStudentSnapshotFromAuth_(auth, data, receivedAt) {
     if (timedOut) {
       // One wake-up can finish the whole wave, even for students who went offline.
       mlFinishDueQuizzes_(auth.book, s, false, false);
-      row = mlReadTab_(auth.book, auth.respTab).filter(function (r) { return String(r.student_id) === String(row.student_id); })[0];
+      row = mlStudentRecord_(auth.book, s, String(row.student_id), row._row, true).row;
       if (!row) fail_('SESSION_CHANGED');
     }
   }
@@ -141,37 +142,65 @@ function mlStudentSnapshotFromAuth_(auth, data, receivedAt) {
 function mlSaveQuizDraft_(book, data, receivedAt) {
   var kind = data.kind;
   if (kind !== 'pre' && kind !== 'post') fail_('INVALID_REQUEST');
-  var auth = mlRequireStudentClaim_(book, data, false, true);
-  var s = auth.session;
-  var receipt = mlQuizReceipt_(s, auth.row, kind);
-  if (receipt) return receipt;
-  var key = mlQuizKey_(s, kind, auth.row.student_id);
   var patch = data.patch;
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) fail_('INVALID_REQUEST');
-  return mlQuizLock_(function () {
+  var s, studentId, auth = null;
+  var fast = mlFastVerifyDraftClaim_(data);
+  if (fast) {
+    s = fast.session;
+    studentId = fast.studentId;
+  } else {
+    auth = mlRequireStudentClaim_(book || mlBook_(), data, false, true);
+    s = auth.session;
+    studentId = String(auth.row.student_id);
+    var existingReceipt = mlQuizReceipt_(s, auth.row, kind);
+    if (existingReceipt) return existingReceipt;
+  }
+
+  // Validate patch fields in memory before acquiring the ScriptLock.
+  var cleanPatch = {};
+  Object.keys(patch).forEach(function (field) {
+    var val = String(patch[field] == null ? '' : patch[field]);
+    if ((kind === 'pre' ? /^PRE-[123]$/ : /^POST-[1234]$/).test(field)) {
+      if (!/^O[1-4]$/.test(val)) fail_('INVALID_ANSWERS');
+      cleanPatch[field] = { kind: 'answer', val: val };
+    } else if (kind === 'pre' && (field === 'predictPositionCm' || field === 'predictReason')) {
+      if (s.config.splitPredictGate && !s.config.predictUnlocked) fail_('PREDICT_LOCKED');
+      if (field === 'predictReason') cleanPatch[field] = { kind: 'field', val: mlCleanText_(val, 300) };
+      else cleanPatch[field] = { kind: 'field', val: val.trim() && Number.isFinite(Number(val)) && Number(val) >= 0 && Number(val) <= 100 ? Number(val) : '' };
+    } else if (kind === 'post' && field === 'selfAssess' && ML_SELF_ASSESS_OPTIONS.some(function (opt) { return opt.id === val; })) {
+      cleanPatch[field] = { kind: 'field', val: val };
+    } else if (kind === 'post' && field === 'nextStep') {
+      cleanPatch[field] = { kind: 'field', val: mlCleanText_(val, 140) };
+    } else fail_('INVALID_ANSWERS');
+  });
+
+  var key = mlQuizKey_(s, kind, studentId);
+  var missingState = false;
+  var lockOut = mlQuizLock_(function () {
     var props = PropertiesService.getScriptProperties();
     var state = mlParseJsonSafe_(props.getProperty(key), null);
-    if (!state || state.id !== data.attemptId) fail_('NOT_OPEN');
+    if (!state) {
+      missingState = true;
+      return null;
+    }
+    if (state.id !== data.attemptId) fail_('NOT_OPEN');
     if (receivedAt >= state.deadlineAt) fail_('DEADLINE_PASSED');
     var d = state.draft;
-    Object.keys(patch).forEach(function (field) {
-      var val = String(patch[field] == null ? '' : patch[field]);
-      if ((kind === 'pre' ? /^PRE-[123]$/ : /^POST-[1234]$/).test(field)) {
-        if (!/^O[1-4]$/.test(val)) fail_('INVALID_ANSWERS');
-        d.answers[field] = val;
-      } else if (kind === 'pre' && (field === 'predictPositionCm' || field === 'predictReason')) {
-        if (s.config.splitPredictGate && !s.config.predictUnlocked) fail_('PREDICT_LOCKED');
-        if (field === 'predictReason') d.predictReason = mlCleanText_(val, 300);
-        else d.predictPositionCm = val.trim() && Number.isFinite(Number(val)) && Number(val) >= 0 && Number(val) <= 100 ? Number(val) : '';
-      } else if (kind === 'post' && field === 'selfAssess' && ML_SELF_ASSESS_OPTIONS.some(function (opt) { return opt.id === val; })) {
-        d.selfAssess = val;
-      } else if (kind === 'post' && field === 'nextStep') {
-        d.nextStep = mlCleanText_(val, 140);
-      } else fail_('INVALID_ANSWERS');
+    Object.keys(cleanPatch).forEach(function (field) {
+      var item = cleanPatch[field];
+      if (item.kind === 'answer') d.answers[field] = item.val;
+      else d[field] = item.val;
     });
     props.setProperty(key, JSON.stringify(state));
     return { saved: true, serverNow: mlNow_(), deadlineAt: state.deadlineAt };
   });
+  if (!missingState) return lockOut;
+  // Draft key was deleted (already submitted or never opened): check receipt via Sheets.
+  if (!auth) auth = mlRequireStudentClaim_(book || mlBook_(), data, false, true);
+  var receipt = mlQuizReceipt_(auth.session, auth.row, kind);
+  if (receipt) return receipt;
+  fail_('NOT_OPEN');
 }
 
 // One grading path for manual, partial and timed submissions. Random choices
@@ -292,6 +321,10 @@ function mlPersistQuizzes_(sheet, headers, rows, checks) {
 }
 
 function mlFinishDueQuizzes_(book, s, alreadyLocked, archive) {
+  var emptyKey = 'ml:v2:quizEmpty:' + s.session_id;
+  if (!archive && mlCache_().get(emptyKey) === '1') {
+    return { pre: 0, post: 0 };
+  }
   var props = PropertiesService.getScriptProperties();
   var prefix = 'ml:quiz:' + s.session_id + ':';
   var pending = { pre: 0, post: 0 };
@@ -307,6 +340,7 @@ function mlFinishDueQuizzes_(book, s, alreadyLocked, archive) {
     });
     return due;
   }
+  var committedCount = 0;
   function commit(due) {
     var keys = Object.keys(due);
     if (!keys.length) return;
@@ -327,48 +361,111 @@ function mlFinishDueQuizzes_(book, s, alreadyLocked, archive) {
     });
     if (changed.length) {
       mlPersistQuizzes_(meta.sheet, meta.headers, changed, checks);
-      mlAudit_(book, s.session_id, 'system', 'AUTO_SUBMIT', s.tab_name, { count: checks.length, archive: archive });
+      committedCount = checks.length;
     }
     keys.forEach(function (key) { props.deleteProperty(key); });
+    if (pending.pre === 0 && pending.post === 0) {
+      try { mlCache_().put(emptyKey, '1', 15); } catch (e) {}
+    }
   }
   var due = dueStates();
-  if (!Object.keys(due).length) return pending;
-  if (alreadyLocked) commit(due);
-  else mlQuizLock_(function () { commit(dueStates()); });
+  if (!Object.keys(due).length) {
+    if (pending.pre === 0 && pending.post === 0) {
+      try { mlCache_().put(emptyKey, '1', 15); } catch (e) {}
+    }
+    return pending;
+  }
+  if (alreadyLocked) {
+    commit(due);
+    if (committedCount > 0) {
+      mlAudit_(book, s.session_id, 'system', 'AUTO_SUBMIT', s.tab_name, { count: committedCount, archive: archive });
+    }
+  } else {
+    mlQuizLock_(function () { commit(dueStates()); });
+    if (committedCount > 0) {
+      mlAudit_(book, s.session_id, 'system', 'AUTO_SUBMIT', s.tab_name, { count: committedCount, archive: archive });
+    }
+  }
   return pending;
 }
 
-// Called within the existing script write lock. Legacy clients can submit
-// directly while the teacher gate is open, but cannot restart a running quiz.
+// Acquires ScriptLock only for the critical read-check-write section (auth/idempotency
+// fast-paths and append-safe audit run outside the global lock).
 function mlSubmitQuiz_(book, data, kind, receivedAt) {
   var auth = mlRequireStudentClaim_(book, data, true, true);
   var s = auth.session, row = auth.row;
   var key = mlQuizKey_(s, kind, row.student_id);
   var props = PropertiesService.getScriptProperties();
-  var state = mlParseJsonSafe_(props.getProperty(key), null);
-  var previous = mlQuizReceipt_(s, row, kind);
-  if (previous && /^digital_(timeout|archive)$/.test(previous.source)) {
-    previous.accepted = previous.idempotent = true;
-    return previous;
+
+  // Fast idempotent return outside lock if receipt already exists.
+  var preExisting = mlQuizReceipt_(s, row, kind);
+  if (preExisting && /^digital_(timeout|archive)$/.test(preExisting.source)) {
+    preExisting.accepted = preExisting.idempotent = true;
+    return preExisting;
   }
   if (!/^[a-zA-Z0-9_-]{16,100}$/.test(String(data.submissionKey || ''))) fail_('INVALID_REQUEST');
-  if (!previous) {
-    if (!auth.isActive) fail_('SESSION_CHANGED');
-    if (s.phase === 'ARCHIVED' || (!state && s.phase !== kind.toUpperCase() + '_OPEN')) fail_('NOT_OPEN');
-    if (data.attemptId && (!state || state.id !== data.attemptId)) fail_('NOT_OPEN');
+  if (preExisting) {
+    mlRecordQuiz_(s, row, kind, data, null, false, receivedAt);
+    preExisting.accepted = preExisting.idempotent = true;
+    return preExisting;
   }
-  var automatic = !previous && state && receivedAt >= state.deadlineAt;
-  if (!previous && !automatic && kind === 'pre' && s.config.splitPredictGate && !s.config.predictUnlocked) fail_('PREDICT_LOCKED');
-  var changed = mlRecordQuiz_(s, row, kind, automatic ? state.draft : data, state, automatic, receivedAt);
-  if (changed) {
-    mlPersistQuizzes_(auth.sheet, auth.headers, [row], [{ row: row, kind: kind }]);
-    if (state) props.deleteProperty(key);
-    mlAudit_(book, s.session_id, automatic ? 'system' : 'student', 'SUBMIT_' + kind.toUpperCase(), String(row.student_id),
-      { receipt: row[kind + '_receipt'], source: row[kind + '_source'] });
+  if (!auth.isActive) fail_('SESSION_CHANGED');
+
+  var auditPayload = null;
+  var result = null;
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) fail_('BUSY');
+  try {
+    // Re-read authoritative row/session only if overlapping quiz/phase/claim write occurred.
+    if (Number(props.getProperty('ml:lastQuizChange')) >= receivedAt) {
+      var freshSession = mlFindSession_(book, s.session_id);
+      if (!freshSession || freshSession.lifecycle_status !== 'READY') fail_('SESSION_CHANGED');
+      var activeId = mlGetSettingsMap_(book).active_session_id || '';
+      auth.isActive = activeId === freshSession.session_id;
+      var freshAuth = mlStudentRecord_(book, freshSession, String(row.student_id), row._row, true);
+      if (!freshAuth.row || Number(freshAuth.row.claim_reset_count || 0) !== Number(row.claim_reset_count || 0)) {
+        fail_('CLAIM_INVALID');
+      }
+      s = freshSession;
+      row = freshAuth.row;
+      auth.sheet = freshAuth.sheet;
+      auth.headers = freshAuth.headers;
+    }
+
+    var state = mlParseJsonSafe_(props.getProperty(key), null);
+    var previous = mlQuizReceipt_(s, row, kind);
+    if (previous && /^digital_(timeout|archive)$/.test(previous.source)) {
+      previous.accepted = previous.idempotent = true;
+      return previous;
+    }
+    if (!previous) {
+      if (!auth.isActive) fail_('SESSION_CHANGED');
+      if (s.phase === 'ARCHIVED' || (!state && s.phase !== kind.toUpperCase() + '_OPEN')) fail_('NOT_OPEN');
+      if (data.attemptId && (!state || state.id !== data.attemptId)) fail_('NOT_OPEN');
+    }
+    var automatic = !previous && state && receivedAt >= state.deadlineAt;
+    if (!previous && !automatic && kind === 'pre' && s.config.splitPredictGate && !s.config.predictUnlocked) fail_('PREDICT_LOCKED');
+    var changed = mlRecordQuiz_(s, row, kind, automatic ? state.draft : data, state, automatic, receivedAt);
+    if (changed) {
+      mlPersistQuizzes_(auth.sheet, auth.headers, [row], [{ row: row, kind: kind }]);
+      if (state) props.deleteProperty(key);
+      auditPayload = {
+        actor: automatic ? 'system' : 'student',
+        studentId: String(row.student_id),
+        receipt: row[kind + '_receipt'],
+        source: row[kind + '_source']
+      };
+    }
+    result = mlQuizReceipt_(s, row, kind);
+    result.accepted = true;
+    if (!changed) result.idempotent = true;
+  } finally {
+    lock.releaseLock();
   }
-  var result = mlQuizReceipt_(s, row, kind);
-  result.accepted = true;
-  if (!changed) result.idempotent = true;
+  if (auditPayload) {
+    mlAudit_(book, s.session_id, auditPayload.actor, 'SUBMIT_' + kind.toUpperCase(), auditPayload.studentId,
+      { receipt: auditPayload.receipt, source: auditPayload.source });
+  }
   return result;
 }
 
@@ -877,7 +974,7 @@ function mlUploadGroupPage_(book, data, isTeacher) {
     actorId = 'teacher';
     actorRole = 'teacher';
   } else {
-    var auth = mlRequireStudentClaim_(book, data, false);
+    var auth = mlRequireStudentClaim_(book, data, false, true);
     s = auth.session;
     var stuEff = mlEffectivePhase_(s);
     var groupsPre = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
@@ -906,16 +1003,20 @@ function mlUploadGroupPage_(book, data, isTeacher) {
     try { createdFile.setTrashed(true); } catch (e) {}
     fail_('BUSY');
   }
+  var trashAfterLock = null;
+  var auditMeta = null;
+  var responsePayload = null;
   try {
-    var freshSession = mlFindSession_(book, s.session_id);
-    if (!freshSession) fail_('SESSION_CHANGED');
-    var freshEff = mlEffectivePhase_(freshSession);
+    var freshSession;
     if (!isTeacher) {
-      var active = mlGetActiveSession_(book);
-      if (!active || active.session_id !== freshSession.session_id) fail_('SESSION_CHANGED');
-      if (!mlCanGroupEditUpload_(freshSession, groupId, freshEff)) fail_('NOT_OPEN');
-    } else if (freshEff === 'ARCHIVED') {
-      fail_('SESSION_ARCHIVED');
+      freshSession = mlGetActiveSession_(book);
+      if (!freshSession || freshSession.session_id !== s.session_id) fail_('SESSION_CHANGED');
+      var freshEffStu = mlEffectivePhase_(freshSession);
+      if (!mlCanGroupEditUpload_(freshSession, groupId, freshEffStu)) fail_('NOT_OPEN');
+    } else {
+      freshSession = mlFindSession_(book, s.session_id);
+      if (!freshSession) fail_('SESSION_CHANGED');
+      if (mlEffectivePhase_(freshSession) === 'ARCHIVED') fail_('SESSION_ARCHIVED');
     }
     if (!freshSession.drive_folder_id && s.drive_folder_id) {
       freshSession.drive_folder_id = s.drive_folder_id;
@@ -934,38 +1035,42 @@ function mlUploadGroupPage_(book, data, isTeacher) {
       // Idempotency check BEFORE locked check so retry with same uploadKey succeeds cleanly
       var prevMeta = target.pre_revision_meta[page - 1];
       if (prevMeta && prevMeta.uploadKey === uploadKey) {
-        try { createdFile.setTrashed(true); } catch (e) {}
-        return {
+        trashAfterLock = fileId;
+        responsePayload = {
           uploaded: true,
           idempotent: true,
           groupId: groupId,
           page: page,
           fileId: target.pre_revision_file_ids[page - 1],
-          uploadStatus: target.upload_status
+          uploadStatus: target.upload_status,
+          bothPagesReady: Boolean(target.pre_revision_file_ids[0] && target.pre_revision_file_ids[1]),
+          pagesUploaded: [Boolean(target.pre_revision_file_ids[0]), Boolean(target.pre_revision_file_ids[1])],
+          pageMeta: target.pre_revision_meta
         };
-      }
-      if (!isTeacher && target.upload_status === 'FINALIZED') fail_('GROUP_LOCKED');
+      } else {
+        if (!isTeacher && target.upload_status === 'FINALIZED') fail_('GROUP_LOCKED');
 
-      // Replace previous image safely (trash superseded file)
-      var oldStagedId = target.pre_revision_file_ids[page - 1];
-      if (oldStagedId && oldStagedId !== fileId) {
-        try { DriveApp.getFileById(oldStagedId).setTrashed(true); } catch (e) {}
-      }
+        // Defer Drive trash of superseded file until AFTER ScriptLock is released!
+        var oldStagedId = target.pre_revision_file_ids[page - 1];
+        if (oldStagedId && oldStagedId !== fileId) {
+          trashAfterLock = oldStagedId;
+        }
 
-      target.pre_revision_file_ids[page - 1] = fileId;
-      target.pre_revision_meta[page - 1] = {
-        fileId: fileId,
-        fileName: fileName,
-        mimeType: parsedImg.mimeType,
-        sizeBytes: parsedImg.sizeBytes,
-        sha256: parsedImg.sha256,
-        uploadKey: uploadKey,
-        uploadedAt: now
-      };
-      var bothReady = Boolean(target.pre_revision_file_ids[0] && target.pre_revision_file_ids[1]);
-      var keepFinalized = isTeacher && target.upload_status === 'FINALIZED' && bothReady;
-      target.upload_status = keepFinalized ? 'FINALIZED' : (bothReady ? 'STAGED_BOTH' : 'PARTIAL');
-      target.source = 'digital';
+        target.pre_revision_file_ids[page - 1] = fileId;
+        target.pre_revision_meta[page - 1] = {
+          fileId: fileId,
+          fileName: fileName,
+          mimeType: parsedImg.mimeType,
+          sizeBytes: parsedImg.sizeBytes,
+          sha256: parsedImg.sha256,
+          uploadKey: uploadKey,
+          uploadedAt: now
+        };
+        var bothReady = Boolean(target.pre_revision_file_ids[0] && target.pre_revision_file_ids[1]);
+        var keepFinalized = isTeacher && target.upload_status === 'FINALIZED' && bothReady;
+        target.upload_status = keepFinalized ? 'FINALIZED' : (bothReady ? 'STAGED_BOTH' : 'PARTIAL');
+        target.source = 'digital';
+      }
     } else {
       // Optional teacher post-class revision image (never overwrites immutable pre-revision files!)
       target.revision_file_ids.push({
@@ -978,21 +1083,24 @@ function mlUploadGroupPage_(book, data, isTeacher) {
       });
     }
 
-    target.updated_at = mlIso_(now);
-    mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
-    mlAudit_(book, freshSession.session_id, actorRole, kind === 'pre' ? 'UPLOAD_GROUP_PAGE' : 'UPLOAD_REVISION_PAGE', groupId + ':P' + page, { size: parsedImg.sizeBytes });
-    SpreadsheetApp.flush();
-
-    return {
-      uploaded: true,
-      groupId: groupId,
-      page: page,
-      kind: kind,
-      fileId: fileId,
-      sizeBytes: parsedImg.sizeBytes,
-      uploadStatus: target.upload_status,
-      bothPagesReady: Boolean(target.pre_revision_file_ids[0] && target.pre_revision_file_ids[1])
-    };
+    if (!responsePayload) {
+      target.updated_at = mlIso_(now);
+      mlUpsertTabRow_(book, grpTab, ML_ROUND_HEADERS.groups, null, mlGroupToRow_(target), ['session_id', 'group_id', 'representative_student_id', 'target_group_id']);
+      SpreadsheetApp.flush();
+      auditMeta = { sessionId: freshSession.session_id, action: kind === 'pre' ? 'UPLOAD_GROUP_PAGE' : 'UPLOAD_REVISION_PAGE', size: parsedImg.sizeBytes };
+      responsePayload = {
+        uploaded: true,
+        groupId: groupId,
+        page: page,
+        kind: kind,
+        fileId: fileId,
+        sizeBytes: parsedImg.sizeBytes,
+        uploadStatus: target.upload_status,
+        bothPagesReady: Boolean(target.pre_revision_file_ids[0] && target.pre_revision_file_ids[1]),
+        pagesUploaded: [Boolean(target.pre_revision_file_ids[0]), Boolean(target.pre_revision_file_ids[1])],
+        pageMeta: target.pre_revision_meta
+      };
+    }
   } catch (err) {
     // Cleanup orphan staged file if lock validation failed!
     try { createdFile.setTrashed(true); } catch (e) {}
@@ -1000,6 +1108,13 @@ function mlUploadGroupPage_(book, data, isTeacher) {
   } finally {
     lock.releaseLock();
   }
+  if (trashAfterLock) {
+    try { DriveApp.getFileById(trashAfterLock).setTrashed(true); } catch (e) {}
+  }
+  if (auditMeta) {
+    mlAudit_(book, auditMeta.sessionId, actorRole, auditMeta.action, groupId + ':P' + page, { size: auditMeta.size });
+  }
+  return responsePayload;
 }
 
 /**
@@ -1025,7 +1140,7 @@ function mlDeleteGroupPage_(book, data, isTeacher) {
     if (!target) fail_('INVALID_GROUP');
     actorRole = 'teacher';
   } else {
-    var auth = mlRequireStudentClaim_(book, data, false);
+    var auth = mlRequireStudentClaim_(book, data, false, true);
     s = auth.session;
     var active = mlGetActiveSession_(book);
     if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
@@ -1105,7 +1220,7 @@ function mlReopenGroupUpload_(book, data, isTeacher) {
     if (!target) fail_('INVALID_GROUP');
     actorRole = 'teacher';
   } else {
-    var auth = mlRequireStudentClaim_(book, data, false);
+    var auth = mlRequireStudentClaim_(book, data, false, true);
     s = auth.session;
     var active = mlGetActiveSession_(book);
     if (!active || active.session_id !== s.session_id) fail_('SESSION_CHANGED');
@@ -1165,7 +1280,7 @@ function mlReopenGroupUpload_(book, data, isTeacher) {
 
 /** Finalize group Worksheet A upload after BOTH page 1 and page 2 are confirmed; locks pre-revision evidence. */
 function mlFinalizeGroup_(book, data) {
-  var auth = mlRequireStudentClaim_(book, data, true);
+  var auth = mlRequireStudentClaim_(book, data, true, true);
   var s = auth.session;
   var repId = String(auth.row.student_id);
   var grpTab = mlRoundTabName_(s, 'Groups');
@@ -1269,16 +1384,17 @@ function mlGetGroupImage_(book, data, isTeacher) {
   if (!isBoth && page !== 1 && page !== 2) fail_('INVALID_REQUEST');
   var kind = data.kind === 'revision' ? 'revision' : 'pre';
   var groupId = mlCleanText_(data.groupId || '', 16).toUpperCase();
-  var s;
+  var s, groups;
 
   if (isTeacher) {
     s = mlResolveTeacherSession_(book, data.sessionId);
+    groups = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
   } else {
-    var auth = mlRequireStudentClaim_(book, data, true);
+    var auth = mlRequireStudentClaim_(book, data, true, true);
     s = auth.session;
     var eff = mlEffectivePhase_(s);
-    var groupsAuth = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
-    var myGroup = mlFindStudentGroup_(groupsAuth, String(auth.row.student_id));
+    groups = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
+    var myGroup = mlFindStudentGroup_(groups, String(auth.row.student_id));
     if (!myGroup) fail_('ACCESS_DENIED');
     var isOwn = myGroup.group_id === groupId;
     var isAssignedPeer = myGroup.target_group_id === groupId && ['PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0;
@@ -1287,7 +1403,6 @@ function mlGetGroupImage_(book, data, isTeacher) {
     if (kind === 'revision' && !isOwn) fail_('ACCESS_DENIED');
   }
 
-  var groups = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
   var target = groups.filter(function (g) { return g.group_id === groupId; })[0];
   if (!target) fail_('INVALID_GROUP');
 
@@ -1349,7 +1464,7 @@ function mlGetGroupImage_(book, data, isTeacher) {
 
 /** Submit peer review (1–3 stars + 1 reason); enforces uniqueness, no self-review, and assigned peer gate. */
 function mlSubmitReview_(book, data) {
-  var auth = mlRequireStudentClaim_(book, data, true);
+  var auth = mlRequireStudentClaim_(book, data, true, true);
   var s = auth.session;
   var repId = String(auth.row.student_id);
 

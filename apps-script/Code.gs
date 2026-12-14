@@ -186,12 +186,16 @@ function dispatchV2_(action, data, teacherToken) {
   // Capture arrival before any Sheets I/O or contention for the write lock.
   var receivedAt = mlNow_();
   if (action === 'v2_roomsStatus') return mlPublicRoomsStatus_();
+  // Warm draft saves verify HMAC + session/claim metadata from ScriptCache without opening Sheets.
+  if (action === 'v2_saveQuizDraft') return mlSaveQuizDraft_(null, data, receivedAt);
   var book = mlBook_();
   if (action === 'v2_lookupStudent') return mlLookupStudent_(book, data);
   // Checking in needs a write lock only for an explicit display correction.
   if (action === 'v2_confirmIdentity') return mlConfirmIdentity_(book, data, receivedAt);
   if (action === 'v2_studentSnapshot') return mlStudentSnapshot_(book, data, receivedAt);
-  if (action === 'v2_saveQuizDraft') return mlSaveQuizDraft_(book, data, receivedAt);
+  // Quiz submissions manage a tight ScriptLock around persistence only (auth/audit outside lock).
+  if (action === 'v2_submitPre') return mlSubmitQuiz_(book, data, 'pre', receivedAt);
+  if (action === 'v2_submitPost') return mlSubmitQuiz_(book, data, 'post', receivedAt);
   if (action === 'v2_lookupPeerMember') return mlLookupPeerMember_(book, data);
   if (action === 'v2_getGroupImage') {
     var asTeacher = false;
@@ -225,13 +229,11 @@ function dispatchV2_(action, data, teacherToken) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) fail_('BUSY');
   try {
-    if (action === 'v2_submitPre') return mlSubmitQuiz_(book, data, 'pre', receivedAt);
     if (action === 'v2_registerGroup') return mlRegisterGroup_(book, data);
     if (action === 'v2_deleteGroupPage') return mlDeleteGroupPage_(book, data, false);
     if (action === 'v2_reopenGroupUpload') return mlReopenGroupUpload_(book, data, false);
     if (action === 'v2_finalizeGroup') return mlFinalizeGroup_(book, data);
     if (action === 'v2_submitReview') return mlSubmitReview_(book, data);
-    if (action === 'v2_submitPost') return mlSubmitQuiz_(book, data, 'post', receivedAt);
 
     if (action === 'v2_schemaInit') return mlInitSchema_(book, Boolean(data.dryRun));
     if (action === 'v2_importRosterCommit') return mlImportRosterCommit_(book, data);
