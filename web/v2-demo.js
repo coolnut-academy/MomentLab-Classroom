@@ -727,7 +727,7 @@ function renderDemoGroup(d) {
             ` : ''}
             ${!g.finalized ? `
               <div class="upload-actions-row">
-                <label class="button ${g.pages[pg - 1] ? '' : 'primary'}" style="cursor:pointer">${icon('camera')} ${g.pages[pg - 1] ? 'เปลี่ยนภาพ' : `ถ่ายภาพ / เลือกรูปหน้า ${pg}`}<input type="file" accept="image/*" data-demo-upload-page="${pg}" style="display:none"></label>
+                <label class="button ${g.pages[pg - 1] ? '' : 'primary'}" style="cursor:pointer">${icon('camera')} ${g.pages[pg - 1] ? 'เปลี่ยนภาพ' : `ถ่ายภาพ / เลือกรูปหน้า ${pg}`}<input type="file" accept="${ML_ACCEPT_IMAGE}" data-demo-upload-page="${pg}" style="display:none"></label>
                 ${g.pages[pg - 1] ? `<button type="button" class="button danger" data-demo-delete-page="${pg}">${icon('trash')} ลบภาพ</button>` : ''}
               </div>
             ` : ''}

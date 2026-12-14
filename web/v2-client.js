@@ -11,6 +11,9 @@ const ML_CLASSROOMS_UI = [
   { classroom: 'ม.4/5', rosterSize: 39, defaultGroups: 10 }
 ];
 
+// Build wildcard image MIME dynamically so Apps Script HtmlService (Caja ES5
+// sanitizer) never misparses a slash-asterisk inside a template literal as a comment.
+const ML_ACCEPT_IMAGE = 'image/' + '*';
 const ML_QUIZ_MS = 4 * 60 * 1000;
 function mlQuizClock(ms) {
   const seconds = Math.max(0, Math.ceil(ms / 1000));

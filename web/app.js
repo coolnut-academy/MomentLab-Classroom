@@ -1254,7 +1254,7 @@ function renderGroupView() {
                 <div class="upload-actions-row">
                   <label class="button ${done ? '' : 'primary'}" style="cursor:pointer">
                     ${icon('camera')} ${isUp ? 'กำลังอัปโหลด...' : (done ? 'เปลี่ยนภาพ' : `ถ่ายภาพ / เลือกรูปหน้า ${page}`)}
-                    <input type="file" accept="image/*" data-upload-page="${page}" style="display:none" ${isBusy ? 'disabled' : ''}>
+                    <input type="file" accept="${ML_ACCEPT_IMAGE}" data-upload-page="${page}" style="display:none" ${isBusy ? 'disabled' : ''}>
                   </label>
                   ${done ? `<button type="button" class="button danger" data-delete-page="${page}" ${isBusy ? 'disabled' : ''}>${icon('trash')} ${isDel ? 'กำลังลบ...' : 'ลบภาพ'}</button>` : ''}
                 </div>
@@ -1986,7 +1986,7 @@ function renderTeacherGroupsTab(isArch = false) {
                       ${!isArch ? `
                         <button class="tiny" data-group-paper="${esc(g.groupId)}">บันทึกส่งกระดาษ</button>
                         <button class="tiny" data-paper-review="${esc(g.groupId)}">บันทึกการประเมินกระดาษ</button>
-                        <label class="tiny" style="cursor:pointer">แนบภาพหลังแก้ (ครู)<input type="file" accept="image/*" data-revision-group="${esc(g.groupId)}" style="display:none"></label>
+                        <label class="tiny" style="cursor:pointer">แนบภาพหลังแก้ (ครู)<input type="file" accept="${ML_ACCEPT_IMAGE}" data-revision-group="${esc(g.groupId)}" style="display:none"></label>
                       ` : ''}
                     </div>
                   </td>
@@ -3193,7 +3193,7 @@ async function openTeacherGroupImageModal(gid, forceReload = false) {
       </div>
       ${canTeacherManage ? `
         <div class="upload-actions-row">
-          <label class="button" style="cursor:pointer">${icon('camera')} เปลี่ยนภาพหน้า ${pg} (ครู)<input type="file" accept="image/*" data-teacher-upload-group="${esc(cleanGid)}" data-teacher-upload-page="${pg}" style="display:none"></label>
+          <label class="button" style="cursor:pointer">${icon('camera')} เปลี่ยนภาพหน้า ${pg} (ครู)<input type="file" accept="${ML_ACCEPT_IMAGE}" data-teacher-upload-group="${esc(cleanGid)}" data-teacher-upload-page="${pg}" style="display:none"></label>
           ${u ? `<button type="button" class="button danger" data-teacher-delete-group="${esc(cleanGid)}" data-teacher-delete-page="${pg}">${icon('trash')} ลบภาพหน้า ${pg}</button>` : ''}
         </div>
       ` : ''}

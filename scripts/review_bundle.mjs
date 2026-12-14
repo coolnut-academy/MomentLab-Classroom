@@ -42,6 +42,11 @@ const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
 assert.ok(scripts.length > 0, 'Expected inline frontend script.');
 for (const [index, script] of scripts.entries()) {
   new vm.Script(script[1], { filename: 'bundled-browser-' + index + '.js' });
+  for (const [lineIdx, line] of script[1].split('\n').entries()) {
+    if (line.includes('/*') && !line.trimStart().startsWith('/*')) {
+      assert.fail(`Inline "/*" at script line ${lineIdx + 1} breaks Apps Script HtmlService sanitizer: ${line.trim().slice(0, 120)}`);
+    }
+  }
 }
 
 // V2 branding, terminology & privacy checks (PRIV-01)
