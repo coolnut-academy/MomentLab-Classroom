@@ -13,6 +13,7 @@ import argparse
 import base64
 import csv
 import json
+import re
 import statistics
 import subprocess
 import sys
@@ -391,7 +392,8 @@ def main():
             assert t_page.evaluate('dashboard.session.phaseDeadline') is None
 
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            use_chrome = sys.platform == 'win32' and not Path(p.chromium.executable_path).exists()
+            browser = p.chromium.launch(channel='chrome' if use_chrome else None)
             print('Rendering 16 realistic Thai Worksheet A images (G01..G08)...', flush=True)
             ws_paths = render_worksheet_pngs(browser, meta_dir / 'worksheets', students_by_id)
 
@@ -468,7 +470,7 @@ def main():
             # 3. PRE_OPEN — ALL 30 MOCK STUDENTS COMPLETE PRECHECK + PREDICT
             # ------------------------------------------------------------------
             print('Step 3: PRE_OPEN & all 30 mock students...', flush=True)
-            assert t_page.evaluate('[dashboard.session.preDurationMs, dashboard.session.postDurationMs]') == [240000, 300000]
+            assert t_page.evaluate('[dashboard.session.preDurationMs, dashboard.session.postDurationMs]') == [240000, 240000]
             s_page.goto(web_url, wait_until='networkidle')
             set_theme(s_page, 'light')
             s_page.locator('[data-select-room="ม.4/2"].active-room').wait_for(timeout=30000)
@@ -484,17 +486,20 @@ def main():
             s_page.locator('#confirmIdBtn').click()
             s_page.locator('.stage').wait_for()
             assert s_page.evaluate('studentSnap.preQuiz') is None
+            assert s_page.locator('.quiz-clock').count() == 0
             claims = {'94201': s_page.evaluate('studentClaim.claimToken')}
             for st in roster[1:]:
                 sid = st['student_id']
                 claims[sid] = api.call('v2_confirmIdentity', {
-                    'room': 'ม.4/2', 'studentId': sid, 'deviceId': f'm42-v2-dev-{sid}'
+                    'room': 'ม.4/2', 'studentId': sid
                 })['claimToken']
             t_page.locator('#activity1Control [data-action="refresh"]').click()
             t_page.wait_for_function('() => !polling && dashboard.counts.confirmedCount === 30')
             switch_phase('PRE_OPEN')
             snap(t_page, '04b_teacher_pre_open.png', 'ครูเปิดรับ Precheck + Predict รวม 4 นาที', full_page=False)
             s_page.locator('#preQuizForm').wait_for()
+            clock = s_page.locator('.quiz-clock[role="timer"]')
+            assert re.fullmatch(r'04:00|0[0-3]:[0-5][0-9]', clock.inner_text())
 
             snap_json = s_page.evaluate('JSON.stringify(studentSnap)')
             for forbidden in ['CORRECT_ARM', 'EQ_SUM_MOMENTS', 'expectedPosCm', 'correctCanonicalId']:
@@ -518,11 +523,12 @@ def main():
                 seat = int(st['student_no'])
                 tok = claims[sid]
                 st_snap = api.call('v2_studentSnapshot', {
-                    'sessionId': session_id, 'studentId': sid, 'claimToken': tok
+                    'sessionId': session_id, 'studentId': sid, 'claimToken': tok, 'menu': 'pre'
                 })
                 ans, pos_cm, reason = choose_pre_answers(st_snap['preQuiz'], seat)
                 res = api.call('v2_submitPre', {
                     'sessionId': session_id, 'studentId': sid, 'claimToken': tok,
+                    'attemptId': st_snap['preQuiz']['attemptId'],
                     'submissionKey': f'm42-pre-{sid}-{session_id[:8]}',
                     'answers': ans, 'predictPositionCm': pos_cm, 'predictReason': reason
                 })
@@ -707,10 +713,12 @@ def main():
             s_page.locator('[data-action="confirmPostIdentity"]').click()
             s_page.locator('.stage').wait_for()
             assert s_page.evaluate('studentSnap.postQuiz') is None
+            assert s_page.locator('.quiz-clock').count() == 0
             snap(s_page, '17c_student_waiting_post.png', 'ยืนยันตัวตนรอครูเปิด Postcheck')
             switch_phase('POST_OPEN')
-            snap(t_page, '17d_teacher_post_open.png', 'ครูเปิดรับ Postcheck รวม Exit Ticket 5 นาที', full_page=False)
+            snap(t_page, '17d_teacher_post_open.png', 'ครูเปิดรับ Postcheck รวม Exit Ticket 4 นาที', full_page=False)
             s_page.locator('#postQuizForm').wait_for()
+            assert re.fullmatch(r'04:00|0[0-3]:[0-5][0-9]', clock.inner_text())
             s1_post_quiz = s_page.evaluate('studentSnap.postQuiz')
             s1_pans, s1_sa, s1_ns = choose_post_answers(s1_post_quiz, 1)
             for qid, cid in s1_pans.items():
@@ -726,11 +734,12 @@ def main():
                 seat = int(st['student_no'])
                 tok = claims[sid]
                 st_snap = api.call('v2_studentSnapshot', {
-                    'sessionId': session_id, 'studentId': sid, 'claimToken': tok
+                    'sessionId': session_id, 'studentId': sid, 'claimToken': tok, 'menu': 'post'
                 })
                 pans, sa, ns = choose_post_answers(st_snap['postQuiz'], seat)
                 res = api.call('v2_submitPost', {
                     'sessionId': session_id, 'studentId': sid, 'claimToken': tok,
+                    'attemptId': st_snap['postQuiz']['attemptId'],
                     'submissionKey': f'm42-post-{sid}-{session_id[:8]}',
                     'answers': pans, 'selfAssess': sa, 'nextStep': ns
                 })

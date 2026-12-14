@@ -214,6 +214,7 @@ function defaultDemoState() {
 let demoState = null;
 let demoLookupId = '90001';
 let demoEditOpen = false;
+let demoQuizTimer = null;
 
 function loadDemoState() {
   try {
@@ -239,11 +240,115 @@ function saveDemoState() {
 }
 
 function resetDemoState(silent = false) {
+  clearTimeout(demoQuizTimer);
   try { localStorage.removeItem(ML_DEMO_STORAGE_KEY); } catch {}
   demoState = defaultDemoState();
   demoLookupId = '90001';
   demoEditOpen = false;
   if (!silent) notify('ล้างแคชโหมดทดสอบเรียบร้อยแล้ว เริ่มจำลองใหม่ตั้งแต่ต้นได้เลย');
+}
+
+// Keep each simulated learner's attempts separate when switching demo IDs.
+function setDemoIdentity(identity) {
+  const d = demoState;
+  if (d.identity.studentId !== identity.studentId) {
+    if (!d.otherQuizzes) d.otherQuizzes = {};
+    d.otherQuizzes[d.identity.studentId] = { pre: d.pre, post: d.post };
+    const next = d.otherQuizzes[identity.studentId] || defaultDemoState();
+    d.pre = next.pre;
+    d.post = next.post;
+    delete d.otherQuizzes[identity.studentId];
+  }
+  d.identity = identity;
+}
+
+function finishDemoQuiz(kind, quiz, timedOut) {
+  if (quiz.receipt) return;
+  if (timedOut) {
+    quiz.guessed = [];
+    const items = kind === 'pre' ? ML_DEMO_PRE_ITEMS : ML_DEMO_POST_ITEMS;
+    for (const item of items) {
+      if (quiz.answers[item.id]) continue;
+      quiz.answers[item.id] = item.choices[Math.floor(Math.random() * item.choices.length)].id;
+      quiz.guessed.push(item.id);
+    }
+    if (kind === 'pre') {
+      const pos = Number(quiz.predictPositionCm);
+      if (quiz.predictPositionCm === '' || !Number.isFinite(pos) || pos < 0 || pos > 100) {
+        quiz.predictPositionCm = String(Math.floor(Math.random() * 201) / 2);
+        quiz.guessed.push('predictPositionCm');
+      }
+    }
+  }
+  quiz.timedOut = timedOut;
+  quiz.submittedAt = timedOut ? quiz.deadlineAt : Date.now();
+  quiz.receipt = 'DEMO-' + kind.toUpperCase() + '-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+}
+
+// Absolute deadlines survive navigation, background throttling and reloads.
+function syncDemoQuizzes() {
+  clearTimeout(demoQuizTimer);
+  const d = demoState;
+  const now = Date.now();
+  let nextTick = Infinity;
+  let changed = false;
+  for (const learner of [d, ...Object.values(d.otherQuizzes || {})]) {
+    for (const kind of ['pre', 'post']) {
+      const quiz = learner[kind];
+      if (quiz.receipt) continue;
+      const shown = learner === d && view === 'demo' && d.subView === kind &&
+        (kind === 'pre' || quiz.identityReconfirmed);
+      if (!quiz.deadlineAt && shown) {
+        quiz.deadlineAt = now + ML_QUIZ_MS;
+        changed = true;
+      }
+      if (!quiz.deadlineAt) continue;
+      const remaining = quiz.deadlineAt - now;
+      if (remaining <= 0) {
+        finishDemoQuiz(kind, quiz, true);
+        changed = true;
+      } else {
+        nextTick = Math.min(nextTick, shown ? remaining % 1000 || 1000 : remaining);
+      }
+    }
+  }
+  if (changed) saveDemoState();
+  if (Number.isFinite(nextTick)) demoQuizTimer = setTimeout(tickDemoClock, nextTick);
+  return changed;
+}
+
+function tickDemoClock() {
+  const changed = syncDemoQuizzes();
+  if (view !== 'demo') return;
+  const kind = demoState.subView;
+  if (changed && (['menu', 'report'].includes(kind) || demoState[kind]?.timedOut)) {
+    render();
+    return;
+  }
+  const clock = $('#demoQuizClock');
+  if (clock && demoState[kind]?.deadlineAt) {
+    const remaining = demoState[kind].deadlineAt - Date.now();
+    clock.textContent = mlQuizClock(remaining);
+    clock.classList.toggle('urgent', remaining <= 30000);
+  }
+}
+
+function demoQuizOpen(kind) {
+  const quiz = demoState[kind];
+  if (!quiz.receipt && Date.now() < quiz.deadlineAt) return true;
+  tickDemoClock();
+  return false;
+}
+
+function demoClockHtml(quiz) {
+  const remaining = quiz.deadlineAt - Date.now();
+  return `<span class="quiz-clock${remaining <= 30000 ? ' urgent' : ''}" id="demoQuizClock" role="timer" aria-label="เวลาที่เหลือ">${mlQuizClock(remaining)}</span>`;
+}
+
+function demoTimeoutNotice(label, quiz) {
+  if (!quiz.timedOut) return '';
+  const count = quiz.guessed.length;
+  return `<div class="inline-notice">${label} หมดเวลาและส่งอัตโนมัติแล้ว${count ? ` · ระบบสุ่มคำตอบ ${count} ข้อ แยกออกจากคะแนนและผลเปรียบเทียบ` : ''}</div>`;
 }
 
 function demoProgressSummary(d) {
@@ -255,22 +360,22 @@ function demoProgressSummary(d) {
 }
 
 function demoGradeSummary(d) {
-  const preResults = ML_DEMO_PRE_ITEMS.map(item => {
-    const picked = d.pre.answers[item.id] || null;
-    const correct = picked ? (picked === item.ans ? 1 : 0) : null;
-    return { item, picked, correct };
+  const grade = (quiz, items) => items.map(item => {
+    const picked = quiz.answers[item.id] || null;
+    const guessed = quiz.guessed?.includes(item.id);
+    const correct = picked && !guessed ? Number(picked === item.ans) : null;
+    return { item, picked, correct, guessed };
   });
-  const postResults = ML_DEMO_POST_ITEMS.map(item => {
-    const picked = d.post.answers[item.id] || null;
-    const correct = picked ? (picked === item.ans ? 1 : 0) : null;
-    return { item, picked, correct };
-  });
-  const preScore = d.pre.receipt ? preResults.reduce((s, x) => s + (x.correct || 0), 0) : null;
-  const postScore = d.post.receipt ? postResults.reduce((s, x) => s + (x.correct || 0), 0) : null;
+  const score = (quiz, results) => quiz.receipt && results.every(x => x.correct !== null)
+    ? results.reduce((sum, x) => sum + x.correct, 0) : null;
+  const preResults = grade(d.pre, ML_DEMO_PRE_ITEMS);
+  const postResults = grade(d.post, ML_DEMO_POST_ITEMS);
+  const preScore = score(d.pre, preResults);
+  const postScore = score(d.post, postResults);
   const pairs = [0, 1, 2].map(i => {
     const preC = d.pre.receipt ? preResults[i].correct : null;
     const postC = d.post.receipt ? postResults[i].correct : null;
-    let code = 'รอทำครบทั้งคู่';
+    let code = preResults[i].guessed || postResults[i].guessed ? 'มีคำตอบสุ่ม' : 'รอทำครบทั้งคู่';
     if (preC !== null && postC !== null) code = `${preC}${postC}`;
     return {
       label: `PRE-${i + 1} ↔ POST-${i + 1}`,
@@ -302,6 +407,7 @@ function renderDemoTopStrip(d) {
 
 function renderDemoView() {
   if (!demoState) loadDemoState();
+  syncDemoQuizzes();
   const d = demoState;
   const top = renderDemoTopStrip(d);
   let body = '';
@@ -343,7 +449,7 @@ function renderDemoMenu(d) {
           <span class="pill ${prog.s1 ? 'done' : 'open'}">${prog.s1 ? 'ส่งแล้ว · ดูผลได้' : 'ขั้นที่ 1 · เปิดทดลอง'}</span>
         </div>
         <h2>1. Precheck + Predict</h2>
-        <p>ก่อนเรียน 3 ข้อและทายข้อ 4 พร้อมเหตุผล ในคาบใช้เวลารวม ${mlLessonTime('PRE_OPEN')} โหมดทดลองดูผลและแบบจำลองได้ทันที</p>
+        <p>ก่อนเรียน 3 ข้อและทายข้อ 4 พร้อมเหตุผล มีเวลา ${mlLessonTime('PRE_OPEN')} เมื่อเปิดโจทย์ หมดเวลาแล้วระบบส่งให้อัตโนมัติ</p>
         <span class="menu-cta">${prog.s1 ? 'ดูใบยืนยันและผลสอบจำลอง' : 'เริ่มทำ Precheck + Predict'} ${icon('arrow')}</span>
       </button>
 
@@ -363,13 +469,13 @@ function renderDemoMenu(d) {
           <span class="pill ${prog.s3 ? 'done' : 'open'}">${prog.s3 ? 'ส่งแล้ว · ดูผลรวมได้' : 'ขั้นที่ 3 · เปิดทดลอง'}</span>
         </div>
         <h2>3. Postcheck + Exit Ticket</h2>
-        <p>หลังเรียน 4 ข้อและสะท้อนการเรียนรู้ 2 ข้อ ในคาบใช้เวลารวม ${mlLessonTime('POST_OPEN')} ส่งแล้วดูตารางเปรียบเทียบก่อน–หลัง</p>
+        <p>หลังเรียน 4 ข้อและสะท้อนการเรียนรู้ 2 ข้อ มีเวลา ${mlLessonTime('POST_OPEN')} เมื่อเปิดโจทย์ หมดเวลาแล้วระบบส่งให้อัตโนมัติ</p>
         <span class="menu-cta">${prog.s3 ? 'ดูผลสอบและเปรียบเทียบก่อน–หลัง' : 'เริ่มทำ Postcheck + Exit Ticket'} ${icon('arrow')}</span>
       </button>
     </div>
 
     <div class="inline-notice" style="margin-top:18px;font-size:13px">
-      <strong>ใบงาน B บนกระดาษ · ${mlLessonTime('B_PRACTICE')}</strong> เริ่มข้อ 1 ด้วยเลขที่ของตนเอง ปรึกษาเพื่อนได้ ทำให้ครบ 3 ข้อแล้วส่งคาบหน้า ครูจับเวลาด้วยนาฬิกาแยกทุกกิจกรรม
+      <strong>ใบงาน B บนกระดาษ · ${mlLessonTime('B_PRACTICE')}</strong> เริ่มข้อ 1 ด้วยเลขที่ของตนเอง ปรึกษาเพื่อนได้ ทำให้ครบ 3 ข้อแล้วส่งคาบหน้า ครูจับเวลาใบงานด้วยนาฬิกาแยก
     </div>
 
     ${(prog.s1 || prog.s2 || prog.s3) ? `
@@ -427,6 +533,21 @@ function renderDemoIdentify(d) {
   `;
 }
 
+function demoAnswerList(results) {
+  return `<div class="dist-list">
+    ${results.map((r, i) => `
+      <div class="dist-card">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <strong>ข้อ ${i + 1} · ${esc(r.item.construct)}</strong>
+          <span class="pill ${r.correct ? 'done' : 'warn'}">${r.guessed ? 'ระบบสุ่ม · ไม่คิดคะแนน' : r.correct ? 'ถูกต้อง (+1)' : 'คลาดเคลื่อน (0)'}</span>
+        </div>
+        <p style="font-size:13px;margin-top:6px">${r.guessed ? 'คำตอบที่ระบบสุ่ม' : 'คำตอบที่เลือก'} <strong>${esc(r.item.choices.find(c => c.id === r.picked)?.text || '—')}</strong></p>
+        <p style="font-size:13px;color:var(--green);margin-top:4px">เฉลย ${esc(r.item.choices.find(c => c.id === r.item.ans)?.text)} — ${esc(r.item.explain)}</p>
+      </div>
+    `).join('')}
+  </div>`;
+}
+
 function renderDemoPre(d) {
   const id = d.identity;
   if (d.pre.receipt) {
@@ -445,23 +566,13 @@ function renderDemoPre(d) {
           </div>
         </div>
 
-        <div class="section-divider"><span>ผลตรวจ Precheck จริง (เฉพาะโหมดทดสอบกรรมการ)</span><span>คะแนนดิบ ${grade.preScore} / 3 ข้อ</span></div>
-        <div class="dist-list">
-          ${grade.preResults.map((r, i) => `
-            <div class="dist-card">
-              <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                <strong>ข้อ ${i + 1} · ${esc(r.item.construct)}</strong>
-                <span class="pill ${r.correct ? 'done' : 'warn'}">${r.correct ? 'ถูกต้อง (+1)' : 'คลาดเคลื่อน (0)'}</span>
-              </div>
-              <p style="font-size:13px;margin-top:6px">คำตอบที่เลือก: <strong>${esc(r.item.choices.find(c => c.id === r.picked)?.text || '—')}</strong></p>
-              <p style="font-size:13px;color:var(--green);margin-top:4px">เฉลย: ${esc(r.item.choices.find(c => c.id === r.item.ans)?.text)} — ${esc(r.item.explain)}</p>
-            </div>
-          `).join('')}
-        </div>
+        ${demoTimeoutNotice('Precheck', d.pre)}
+        <div class="section-divider"><span>ผลตรวจ Precheck (เฉพาะโหมดทดสอบกรรมการ)</span><span>คะแนนดิบ ${grade.preScore ?? '—'} / 3 ข้อ</span></div>
+        ${demoAnswerList(grade.preResults)}
 
-        <div class="section-divider"><span>Predict ข้อ 4 (ไม่คิดคะแนน) + แบบจำลองคานทางทฤษฎี</span><span>คุณคาดการณ์ไว้: ${esc(d.pre.predictPositionCm)} cm</span></div>
+        <div class="section-divider"><span>Predict ข้อ 4 (ไม่คิดคะแนน) + แบบจำลองคานทางทฤษฎี</span><span>${d.pre.guessed?.includes('predictPositionCm') ? 'ระบบสุ่มตำแหน่ง' : 'คุณคาดการณ์ไว้'} ${esc(d.pre.predictPositionCm)} cm</span></div>
         <div class="dist-card">
-          <p style="font-size:13px;margin-bottom:8px"><strong>เหตุผลที่คุณตอบ:</strong> ${esc(d.pre.predictReason)} · <strong>คำตอบทางทฤษฎี:</strong> 70 cm (100×10 = 50×d₂ → d₂ = 20 cm → x = 50 + 20 = 70 cm)</p>
+          <p style="font-size:13px;margin-bottom:8px"><strong>เหตุผลที่คุณตอบ</strong> ${esc(d.pre.predictReason || '—')} · <strong>คำตอบทางทฤษฎี</strong> 70 cm (100×10 = 50×d₂ → d₂ = 20 cm → x = 50 + 20 = 70 cm)</p>
           ${renderPredictDiagram(ML_DEMO_PREDICT_SPEC, { dark: mlIsDark(), revealPosCm: d.pre.simX, simulate: true })}
           <div class="sim-controls">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
@@ -498,8 +609,9 @@ function renderDemoPre(d) {
           <h2>Precheck + Predict (4 ข้อชุดเดียว · DEMO)</h2>
           <p>${esc(id.displayFirst)} ${esc(id.displayLast)} · เลขที่ ${id.displayNo} · <span id="demoPreProg">Precheck ${answered}/3 ข้อ</span></p>
         </div>
-        <div style="text-align:right"><span class="pill open">4 ข้อ รวม ${mlLessonTime('PRE_OPEN')}</span></div>
+        ${demoClockHtml(d.pre)}
       </div>
+      <p class="muted">หมดเวลาแล้วระบบจะส่งให้และสุ่มเฉพาะตัวเลือกกับตำแหน่งที่เว้นว่าง คำตอบสุ่มไม่คิดคะแนน</p>
 
       <form id="demoPreForm">
         <div class="section-divider"><span>ส่วนที่ 1 · Precheck ตรวจสอบความรู้เดิม (ข้อ 1–3)</span><span>ชุดคำถามตัวอย่างสำหรับกรรมการ</span></div>
@@ -736,8 +848,9 @@ function renderDemoPost(d) {
           <h2>Postcheck + Exit Ticket (ทำด้วยตนเอง · DEMO)</h2>
           <p>${esc(id.displayFirst)} ${esc(id.displayLast)} · เลขที่ ${id.displayNo} · <span id="demoPostProg">ตอบแล้ว ${ansCount}/4 ข้อ</span></p>
         </div>
-        <div style="text-align:right"><span class="pill open">6 ข้อ รวม ${mlLessonTime('POST_OPEN')}</span></div>
+        ${demoClockHtml(d.post)}
       </div>
+      <p class="muted">หมดเวลาแล้วระบบจะส่งให้และสุ่มเฉพาะข้อ 1–4 ที่เว้นว่าง คำตอบสุ่มไม่คิดคะแนน</p>
 
       <form id="demoPostForm">
         <div class="section-divider"><span>ส่วนที่ 1 · Postcheck ตรวจสอบความเข้าใจ (4 ข้อสั้น)</span><span>ชุดตัวอย่างสำหรับกรรมการ</span></div>
@@ -810,6 +923,8 @@ function renderDemoReport(d) {
         </div>
       </div>
 
+      ${demoTimeoutNotice('Precheck', d.pre)}
+      ${demoTimeoutNotice('Postcheck', d.post)}
       <div class="metrics">
         <article class="metric"><div class="metric-top">Precheck (ข้อ 1–3)</div><div class="metric-number">${g.preScore !== null ? g.preScore : '—'}<span>/ 3</span></div><p class="metric-note">${d.pre.receipt ? 'ส่งแล้ว · Predict ไม่คิดคะแนน' : 'ยังไม่ได้ทำ'}</p></article>
         <article class="metric"><div class="metric-top">Postcheck (ข้อ 1–4)</div><div class="metric-number">${g.postScore !== null ? g.postScore : '—'}<span>/ 4</span></div><p class="metric-note">${d.post.receipt ? 'ส่งแล้ว · แยกจากคะแนน Pre' : 'ยังไม่ได้ทำ'}</p></article>
@@ -837,21 +952,10 @@ function renderDemoReport(d) {
 
       ${d.post.receipt ? `
         <div class="section-divider"><span>รายละเอียดคำตอบ Postcheck (ข้อ 1–4) และ Exit Ticket</span></div>
-        <div class="dist-list">
-          ${g.postResults.map((r, i) => `
-            <div class="dist-card">
-              <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                <strong>ข้อ ${i + 1} · ${esc(r.item.construct)}</strong>
-                <span class="pill ${r.correct ? 'done' : 'warn'}">${r.correct ? 'ถูกต้อง (+1)' : 'คลาดเคลื่อน (0)'}</span>
-              </div>
-              <p style="font-size:13px;margin-top:6px">คำตอบที่เลือก: <strong>${esc(r.item.choices.find(c => c.id === r.picked)?.text || '—')}</strong></p>
-              <p style="font-size:13px;color:var(--green);margin-top:4px">เฉลย: ${esc(r.item.choices.find(c => c.id === r.item.ans)?.text)} — ${esc(r.item.explain)}</p>
-            </div>
-          `).join('')}
-        </div>
+        ${demoAnswerList(g.postResults)}
         <div class="feedback-card">
           <strong>Exit Ticket ของคุณ:</strong> ${esc(selfMap[d.post.selfAssess] || '—')}<br>
-          <span style="font-size:13px">ข้อความสะท้อน: ${esc(d.post.nextStep)}</span>
+          <span style="font-size:13px">ข้อความสะท้อน ${esc(d.post.nextStep || '—')}</span>
         </div>
       ` : ''}
 
@@ -879,14 +983,14 @@ function bindDemoForms() {
   if (editIdForm) {
     editIdForm.onsubmit = e => {
       e.preventDefault();
-      demoState.identity = {
+      setDemoIdentity({
         confirmed: true,
         studentId: demoLookupId,
         displayFirst: $('#demoEditFirst').value.trim(),
         displayLast: $('#demoEditLast').value.trim(),
         displayNo: Number($('#demoEditNo').value),
         edited: true
-      };
+      });
       demoEditOpen = false;
       demoState.subView = demoState.targetMenu || 'pre';
       saveDemoState();
@@ -897,28 +1001,26 @@ function bindDemoForms() {
 
   const preForm = $('#demoPreForm');
   if (preForm) {
-    preForm.onchange = e => {
+    preForm.oninput = e => {
+      if (!demoQuizOpen('pre')) return;
       if (e.target.type === 'radio') {
         demoState.pre.answers[e.target.name] = e.target.value;
-        saveDemoState();
         const cnt = ML_DEMO_PRE_ITEMS.filter(it => demoState.pre.answers[it.id]).length;
         const el = $('#demoPreProg');
         if (el) el.textContent = `Precheck ${cnt}/3 ข้อ`;
-      }
+      } else if (e.target.id === 'demoPredictPos') demoState.pre.predictPositionCm = e.target.value;
+      else if (e.target.id === 'demoPredictReason') demoState.pre.predictReason = e.target.value;
+      saveDemoState();
     };
-    const pos = $('#demoPredictPos');
-    if (pos) pos.oninput = () => { demoState.pre.predictPositionCm = pos.value; saveDemoState(); };
-    const rsn = $('#demoPredictReason');
-    if (rsn) rsn.oninput = () => { demoState.pre.predictReason = rsn.value; saveDemoState(); };
     preForm.onsubmit = e => {
       e.preventDefault();
+      if (!demoQuizOpen('pre')) return;
       const ok3 = ML_DEMO_PRE_ITEMS.every(it => demoState.pre.answers[it.id]);
       if (!ok3 || demoState.pre.predictPositionCm === '' || !demoState.pre.predictReason.trim()) {
         notify(ML_ERRORS.INVALID_ANSWERS, true);
         return;
       }
-      demoState.pre.submittedAt = Date.now();
-      demoState.pre.receipt = 'DEMO-PRE-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+      finishDemoQuiz('pre', demoState.pre, false);
       saveDemoState();
       notify('บันทึกผล Precheck + Predict ลงเบราว์เซอร์แล้ว (แสดงผลสอบจำลองทันที)');
       render();
@@ -954,32 +1056,30 @@ function bindDemoForms() {
 
   const postForm = $('#demoPostForm');
   if (postForm) {
-    postForm.onchange = e => {
+    postForm.oninput = e => {
+      if (!demoQuizOpen('post')) return;
       if (e.target.type === 'radio') {
         if (e.target.name === 'DEMO-EXIT-5') demoState.post.selfAssess = e.target.value;
         else demoState.post.answers[e.target.name] = e.target.value;
-        saveDemoState();
         const cnt = ML_DEMO_POST_ITEMS.filter(it => demoState.post.answers[it.id]).length;
         const el = $('#demoPostProg');
         if (el) el.textContent = `ตอบแล้ว ${cnt}/4 ข้อ`;
+      } else if (e.target.id === 'demoExitNext') {
+        demoState.post.nextStep = e.target.value;
+        const cc = $('#demoExitCount');
+        if (cc) cc.textContent = `${e.target.value.length} / 140 ตัวอักษร`;
       }
-    };
-    const nextEl = $('#demoExitNext');
-    if (nextEl) nextEl.oninput = () => {
-      demoState.post.nextStep = nextEl.value;
       saveDemoState();
-      const cc = $('#demoExitCount');
-      if (cc) cc.textContent = `${nextEl.value.length} / 140 ตัวอักษร`;
     };
     postForm.onsubmit = e => {
       e.preventDefault();
+      if (!demoQuizOpen('post')) return;
       const ok4 = ML_DEMO_POST_ITEMS.every(it => demoState.post.answers[it.id]);
       if (!ok4 || !demoState.post.selfAssess || !demoState.post.nextStep.trim()) {
         notify(ML_ERRORS.INVALID_ANSWERS, true);
         return;
       }
-      demoState.post.submittedAt = Date.now();
-      demoState.post.receipt = 'DEMO-POST-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+      finishDemoQuiz('post', demoState.post, false);
       demoState.subView = 'report';
       saveDemoState();
       notify('ส่ง Postcheck + Exit Ticket สำเร็จ · แสดงสรุปผลสอบจำลองและเปรียบเทียบก่อน–หลังแล้ว');
@@ -1112,7 +1212,7 @@ function handleDemoClick(e) {
     } else if (act === 'confirmDemoId') {
       const m = ML_DEMO_ROSTER.find(r => r.studentId === demoLookupId);
       if (!m) return true;
-      d.identity = { confirmed: true, studentId: m.studentId, displayFirst: m.first, displayLast: m.last, displayNo: m.no, edited: false };
+      setDemoIdentity({ confirmed: true, studentId: m.studentId, displayFirst: m.first, displayLast: m.last, displayNo: m.no, edited: false });
       d.subView = d.targetMenu || 'pre';
       saveDemoState();
       notify('ยืนยันข้อมูลจำลองแล้ว (ไม่เข้าฐานข้อมูลจริง)');

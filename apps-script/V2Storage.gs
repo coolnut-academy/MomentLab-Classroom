@@ -8,7 +8,7 @@ var ML_SCHEMA_VERSION = 'ML_V2_0';
 var ML_CONFIG_VERSION = '2026.12.07-v2.0';
 var ML_DEFAULT_MAX_SESSIONS = 10;
 var ML_DEFAULT_PRE_MS = 240000;   // 4 minutes (Precheck Q1-3 + Predict Q4)
-var ML_DEFAULT_POST_MS = 300000;  // 5 minutes (Postcheck Q1-4 + Exit Ticket 5-6)
+var ML_DEFAULT_POST_MS = 240000;  // 4 minutes (Postcheck Q1-4 + Exit Ticket 5-6)
 var ML_ACTIVITY_TIMER_DEFAULTS_MS = {
   GROUP_REGISTER: 1080000,        // 18 minutes (Worksheet A lab + group registration)
   GROUP_UPLOAD: 120000,           // 2 minutes (Worksheet A 2-page photo upload)
@@ -116,9 +116,12 @@ function mlGetConfig_() {
 }
 
 function mlBook_() {
-  var cfg = mlGetConfig_();
-  if (!cfg.spreadsheetId) fail_('NOT_CONFIGURED');
-  return SpreadsheetApp.openById(cfg.spreadsheetId);
+  // Student requests only need the sheet ID, not Drive, PIN or session limits.
+  var props = typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties();
+  var id = String((props && props.getProperty('ML_SPREADSHEET_ID')) ||
+    (typeof ML_PRIVATE_CONFIG !== 'undefined' && ML_PRIVATE_CONFIG && ML_PRIVATE_CONFIG.spreadsheetId) || '').trim();
+  if (!id) fail_('NOT_CONFIGURED');
+  return SpreadsheetApp.openById(id);
 }
 
 function mlDriveRoot_() {
@@ -292,36 +295,36 @@ function mlEnsureSheet_(book, name, headers, textCols) {
 }
 
 function mlSheetHeaders_(sheet) {
-  if (!sheet || sheet.getLastRow() < 1 || sheet.getLastColumn() < 1) return [];
-  return sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(function (h) {
+  var width = sheet && sheet.getLastColumn();
+  if (!width) return [];
+  return sheet.getRange(1, 1, 1, width).getValues()[0].map(function (h) {
     return String(h || '').trim();
   });
 }
 
+function mlRowFromValues_(headers, values, rowNumber) {
+  var obj = { _row: rowNumber };
+  for (var c = 0; c < headers.length; c++) {
+    if (headers[c]) obj[headers[c]] = (values[c] === '' || values[c] === undefined) ? null : values[c];
+  }
+  return obj;
+}
+
 /** Read ONLY one specific tab into array of objects, preserving row numbers for targeted updates. */
-function mlReadTab_(book, name) {
+function mlReadTab_(book, name, meta) {
   var sheet = book.getSheetByName(name);
-  if (!sheet || sheet.getLastRow() < 2) return [];
-  var lastRow = sheet.getLastRow();
-  var lastCol = sheet.getLastColumn();
-  if (lastCol < 1) return [];
-  var all = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  if (!sheet) return [];
+  var all = sheet.getDataRange().getValues();
   var headers = all[0].map(function (h) { return String(h || '').trim(); });
+  if (meta) {
+    meta.sheet = sheet;
+    meta.headers = headers;
+  }
   var rows = [];
   for (var r = 1; r < all.length; r++) {
     var raw = all[r];
-    var hasAny = false;
-    var obj = {};
-    for (var c = 0; c < headers.length; c++) {
-      var h = headers[c];
-      if (!h) continue;
-      var val = raw[c];
-      if (val !== '' && val !== null && val !== undefined) hasAny = true;
-      obj[h] = (val === '' || val === undefined) ? null : val;
-    }
-    if (hasAny) {
-      obj._row = r + 1;
-      rows.push(obj);
+    if (raw.some(function (v, i) { return headers[i] && v !== '' && v != null; })) {
+      rows.push(mlRowFromValues_(headers, raw, r + 1));
     }
   }
   return rows;
@@ -512,7 +515,7 @@ function mlAudit_(book, sessionId, actorRole, action, entityKey, detail) {
     var str = typeof detail === 'string' ? detail : JSON.stringify(detail);
     cleanDetail = str.slice(0, 300);
   }
-  mlAppendTabRow_(book, ML_TABS.audit, ML_HEADERS.audit, {
+  var entry = {
     event_id: Utilities.getUuid(),
     session_id: sessionId || '',
     actor_role: actorRole || 'system',
@@ -520,7 +523,18 @@ function mlAudit_(book, sessionId, actorRole, action, entityKey, detail) {
     entity_key: String(entityKey || '').slice(0, 120),
     timestamp: mlIso_(),
     detail_minimal: cleanDetail
-  }, ['event_id', 'session_id', 'entity_key']);
+  };
+  // Check-ins can run concurrently. Let Sheets allocate the append position so
+  // two writers never race on the same getLastRow() + 1.
+  var sheet = book.getSheetByName(ML_TABS.audit);
+  var headers = mlSheetHeaders_(sheet);
+  if (ML_HEADERS.audit.some(function (h) { return headers.indexOf(h) < 0; })) {
+    sheet = mlEnsureSheet_(book, ML_TABS.audit, ML_HEADERS.audit, ['event_id', 'session_id', 'entity_key']);
+    headers = mlSheetHeaders_(sheet);
+  }
+  sheet.appendRow(headers.map(function (h) {
+    return mlCellForSheet_(Object.prototype.hasOwnProperty.call(entry, h) ? entry[h] : null);
+  }));
 }
 
 /**
@@ -659,15 +673,14 @@ function mlAllSessions_(book) {
 
 function mlFindSession_(book, sessionId) {
   if (!sessionId) return null;
-  var all = mlAllSessions_(book);
+  var all = mlReadTab_(book, ML_TABS.sessions);
   for (var i = 0; i < all.length; i++) {
-    if (all[i].session_id === String(sessionId)) return all[i];
+    if (String(all[i].session_id) === String(sessionId)) return mlHydrateSession_(all[i]);
   }
   return null;
 }
 
 function mlGetActiveSession_(book) {
-  mlEnsureCore_(book);
   var settings = mlGetSettingsMap_(book);
   var id = settings.active_session_id;
   if (!id) return null;
@@ -884,8 +897,12 @@ function mlGetRosterCountsByRoom_(book) {
 
 /** Public rooms status (minimal, zero PII). */
 function mlPublicRoomsStatus_(book) {
-  mlEnsureCore_(book);
-  var active = mlGetActiveSession_(book);
+  var cached = mlParseJsonSafe_(mlCache_().get('ml:v2:roomsStatus'), null);
+  if (cached) {
+    cached.serverNow = mlNow_();
+    return cached;
+  }
+  var active = mlGetActiveSession_(book || mlBook_());
   var now = mlNow_();
   var activeView = active ? mlPublicSessionView_(active, false) : null;
   var rooms = ML_CLASSROOMS.map(function (c) {
@@ -898,12 +915,15 @@ function mlPublicRoomsStatus_(book) {
       activeSession: isThisActive ? activeView : null
     };
   });
-  return {
+  var status = {
     schemaVersion: ML_SCHEMA_VERSION,
     serverNow: now,
     activeSession: activeView,
     rooms: rooms
   };
+  // Public metadata only. A phase/config change also invalidates this short cache.
+  try { mlCache_().put('ml:v2:roomsStatus', JSON.stringify(status), 3); } catch (e) {}
+  return status;
 }
 
 /** Create a new round with 3 per-round tabs, roster snapshot, circular peer groups, and 10-round cap. */
@@ -1136,6 +1156,7 @@ function mlCreateSession_(book, data) {
 
     // Archive previous active session (if not already archived) ONLY after new round is verified
     if (prevActive && prevActive.phase !== 'ARCHIVED') {
+      mlFinishDueQuizzes_(book, prevActive, true, true);
       prevActive.phase = 'ARCHIVED';
       prevActive.archived_at = now;
       prevActive.phase_deadline = null;
@@ -1151,6 +1172,7 @@ function mlCreateSession_(book, data) {
       return String(r.session_id) === sessionId;
     }, mlSessionToRow_(sessionObj), ['session_id', 'label', 'room', 'tab_name', 'join_pin']);
     mlSetSetting_(book, 'active_session_id', sessionId);
+    mlMarkQuizChange_();
     mlAudit_(book, sessionId, 'teacher', 'CREATE_SESSION', tabName, { room: room.classroom, purpose: purpose, rosterCount: masterStudents.length, groups: groupCount });
     SpreadsheetApp.flush();
     mlInvalidateMetaCache_();
@@ -1286,13 +1308,16 @@ function mlSetPhase_(book, data) {
     }
   }
 
+  // Closing admission leaves each started student their full four minutes.
+  // Archiving is final and captures all remaining drafts before the round becomes read-only.
+  mlFinishDueQuizzes_(book, s, true, target === 'ARCHIVED');
   s.phase = target;
   if (['GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(target) >= 0) {
     if (s.config && Array.isArray(s.config.editUnlockedGroups) && s.config.editUnlockedGroups.length) {
       s.config.editUnlockedGroups = [];
     }
   }
-  // The teacher uses an external clock. Only an explicit legacy API request starts a cue.
+  // Legacy room-wide cues never change the individual quiz deadlines.
   var timerMs = data.startTimer === true ? mlPlannedDurationMs_(s, target) : null;
   s.config.timerPausedRemainingMs = null;
   s.config.timerDurationMs = timerMs;
@@ -1302,6 +1327,7 @@ function mlSetPhase_(book, data) {
   mlUpsertTabRow_(book, ML_TABS.sessions, ML_HEADERS.sessions, function (r) {
     return String(r.session_id) === s.session_id;
   }, mlSessionToRow_(s), ['session_id', 'label', 'room', 'tab_name', 'join_pin']);
+  mlMarkQuizChange_();
   mlAudit_(book, s.session_id, 'teacher', 'SET_PHASE', s.tab_name, { from: current, to: target });
   SpreadsheetApp.flush();
   mlInvalidateMetaCache_();
@@ -1432,87 +1458,106 @@ function mlUpdateSessionConfig_(book, data) {
   return mlPublicSessionView_(s, true);
 }
 
-/** Student identity lookup — strictly scoped to active session + requested room, rate-limited, no roster leakage. */
-function mlLookupStudent_(book, data) {
-  var deviceId = mlCleanText_(data.deviceId || 'anon', 100);
-  mlRateLimit_('lookup', deviceId, 30, 60);
-  mlRateLimit_('lookup_global', 'all', 300, 60);
+/** Read a response by student ID. Signed row numbers are hints only: a sorted
+ * sheet must never allow access to the wrong student's answers. */
+function mlStudentRecord_(book, session, studentId, rowHint) {
+  var tab = mlRoundTabName_(session, 'Responses');
+  var auth = { book: book, session: session, respTab: tab, isActive: true };
+  function matches(row) {
+    return String(row.session_id) === session.session_id && String(row.student_id) === studentId;
+  }
+  if (rowHint >= 2) {
+    auth.sheet = book.getSheetByName(tab);
+    if (auth.sheet && rowHint <= auth.sheet.getLastRow()) {
+      auth.headers = mlSheetHeaders_(auth.sheet);
+      var values = auth.sheet.getRange(rowHint, 1, 1, auth.headers.length).getValues()[0];
+      var row = mlRowFromValues_(auth.headers, values, rowHint);
+      if (matches(row)) {
+        auth.row = row;
+        auth.rows = [row];
+        return auth;
+      }
+    }
+  }
+  auth.rows = mlReadTab_(book, tab, auth);
+  auth.row = auth.rows.find(matches);
+  return auth;
+}
 
+/** Both steps recheck the active room, PIN and roster. Shared devices and
+ * clients without an identifier must not share a tiny anonymous quota. */
+function mlIdentityContext_(book, data, action) {
+  mlRateLimit_(action + '_global', 'all', 300, 60);
   var room = mlRequireRoom_(data.room);
   var studentId = mlValidateStudentId_(data.studentId);
+  mlRateLimit_(action, room.classroom + ':' + studentId, 40, 60);
   var active = mlGetActiveSession_(book);
   if (!active || active.room !== room.classroom) fail_('NOT_OPEN');
+  if (data.sessionId && String(data.sessionId) !== active.session_id) fail_('SESSION_CHANGED');
   if (mlEffectivePhase_(active) === 'ARCHIVED') fail_('NOT_OPEN');
   if (active.join_pin) {
     var pin = mlCleanText_(data.joinPin || '', 16);
     if (!pin || !equal_(pin, active.join_pin)) fail_('INVALID_PIN');
   }
 
-  var rows = mlReadTab_(book, mlRoundTabName_(active, 'Responses'));
-  var found = null;
-  for (var i = 0; i < rows.length; i++) {
-    if (String(rows[i].student_id) === studentId) { found = rows[i]; break; }
-  }
-  if (!found || String(found.roster_status || 'ACTIVE') !== 'ACTIVE') fail_('INVALID_STUDENT');
+  var auth = mlStudentRecord_(book, active, studentId);
+  if (!auth.row || String(auth.row.roster_status || 'ACTIVE') !== 'ACTIVE') fail_('INVALID_STUDENT');
+  return auth;
+}
 
+function mlLookupStudent_(book, data) {
+  var auth = mlIdentityContext_(book, data, 'lookup');
+  var active = auth.session;
+  var found = auth.row;
   return {
     sessionId: active.session_id,
     room: active.room,
-    studentId: studentId,
+    studentId: String(found.student_id),
     displayFirst: String(found.display_first || found.roster_first || ''),
     displayLast: String(found.display_last || found.roster_last || ''),
     displayNo: Number(found.display_no != null ? found.display_no : found.roster_no),
-    rosterSize: room.rosterSize,
-    alreadyClaimed: Boolean(found.claim_hash && mlParseNullableNum_(found.claim_expires_at) > mlNow_()),
+    rosterSize: mlRequireRoom_(active.room).rosterSize,
     preSubmitted: Boolean(found.pre_receipt),
     postSubmitted: Boolean(found.post_receipt),
     phase: mlEffectivePhase_(active)
   };
 }
 
-/** Confirm student identity, apply isolated display snapshot edits, issue server claim token. */
-function mlConfirmIdentity_(book, data) {
-  var deviceId = mlCleanText_(data.deviceId || 'anon', 100);
-  mlRateLimit_('confirm', deviceId, 20, 60);
+/** Independent credentials expire individually. Rotating the server secret or
+ * incrementing this student's reset counter invalidates previously signed logins. */
+function mlClaimSignature_(row, payload) {
+  if (typeof MC_SECRET_HASH === 'undefined' || typeof MC_SECRET_SALT === 'undefined') fail_('NOT_CONFIGURED');
+  var key = digest_('ml:v2:student-claims:' + MC_SECRET_SALT + ':' + MC_SECRET_HASH);
+  var msg = JSON.stringify([row.session_id, String(row.student_id), Number(row.claim_reset_count || 0), payload]);
+  return Utilities.computeHmacSha256Signature(msg, key, Utilities.Charset.UTF_8).map(function (b) {
+    return ('0' + ((b + 256) % 256).toString(16)).slice(-2);
+  }).join('');
+}
 
-  var room = mlRequireRoom_(data.room);
-  var studentId = mlValidateStudentId_(data.studentId);
-  var active = mlGetActiveSession_(book);
-  if (!active || active.room !== room.classroom) fail_('NOT_OPEN');
-  var eff = mlEffectivePhase_(active);
-  if (eff === 'ARCHIVED') fail_('NOT_OPEN');
-  if (active.join_pin) {
-    var pin = mlCleanText_(data.joinPin || '', 16);
-    if (!pin || !equal_(pin, active.join_pin)) fail_('INVALID_PIN');
-  }
-
-  var respTab = mlRoundTabName_(active, 'Responses');
-  var rows = mlReadTab_(book, respTab);
-  var found = null;
-  for (var i = 0; i < rows.length; i++) {
-    if (String(rows[i].student_id) === studentId) { found = rows[i]; break; }
-  }
-  if (!found || String(found.roster_status || 'ACTIVE') !== 'ACTIVE') fail_('INVALID_STUDENT');
-
-  var now = mlNow_();
-  var existingHash = found.claim_hash ? String(found.claim_hash) : '';
-  var existingExp = mlParseNullableNum_(found.claim_expires_at) || 0;
-  var providedToken = data.existingClaimToken ? String(data.existingClaimToken) : '';
-  var tokenToReturn = '';
-
-  if (existingHash && existingExp > now) {
-    if (providedToken && /^[a-f0-9]{64}$/.test(providedToken) && equal_(existingHash, digest_(providedToken))) {
-      tokenToReturn = providedToken;
-    } else {
-      fail_('CLAIM_TAKEN');
+/** Patch only the listed columns, coalescing adjacent ones into a single write.
+ * In particular, check-in must never overwrite a concurrent draft or receipt. */
+function mlPatchStudentFields_(auth, fields) {
+  var columns = fields.map(function (name) {
+    var col = auth.headers.indexOf(name);
+    if (col < 0) fail_('STORAGE_UNCONFIRMED');
+    return col;
+  }).sort(function (a, b) { return a - b; });
+  for (var i = 0; i < columns.length;) {
+    var start = columns[i];
+    var values = [];
+    while (i < columns.length && columns[i] === start + values.length) {
+      values.push(mlCellForSheet_(auth.row[auth.headers[columns[i++]]]));
     }
-  } else {
-    tokenToReturn = random_();
-    found.claim_hash = digest_(tokenToReturn);
+    auth.sheet.getRange(auth.row._row, start + 1, 1, values.length).setValues([values]);
   }
-  found.claim_expires_at = now + ML_CLAIM_TTL_MS;
+}
 
-  // Optional display snapshot edits (NEVER mutates master roster or roster_* snapshot fields)
+/** Optional display edits affect this round only. */
+function mlEditDisplay_(auth, data) {
+  var room = mlRequireRoom_(auth.session.room);
+  var found = auth.row;
+  var rows = auth.rows;
+  var studentId = String(found.student_id);
   var dispFirst = data.displayFirst !== undefined ? mlCleanText_(data.displayFirst, 80) : String(found.display_first || found.roster_first || '');
   var dispLast = data.displayLast !== undefined ? mlCleanText_(data.displayLast, 80) : String(found.display_last || found.roster_last || '');
   var dispNo = data.displayNo !== undefined && data.displayNo !== '' ? Number(data.displayNo) : Number(found.display_no != null ? found.display_no : found.roster_no);
@@ -1540,7 +1585,7 @@ function mlConfirmIdentity_(book, data) {
     discrepancy = JSON.stringify({
       changedFields: changedFields,
       duplicateDisplayNo: duplicateNo,
-      recordedAt: mlIso_(now)
+      recordedAt: mlIso_()
     });
   }
 
@@ -1548,37 +1593,60 @@ function mlConfirmIdentity_(book, data) {
   found.display_last = dispLast;
   found.display_no = dispNo;
   found.display_discrepancy = discrepancy;
-  found.attendance_status = 'PRESENT';
-  if (!found.attempt_status || found.attempt_status === 'NOT_STARTED') {
-    found.attempt_status = 'CONFIRMED';
+  found.updated_at = mlIso_();
+  mlPatchStudentFields_(auth, ['display_first', 'display_last', 'display_no', 'display_discrepancy', 'updated_at']);
+}
+
+function mlConfirmIdentity_(book, data, receivedAt) {
+  var editing = data.displayFirst !== undefined || data.displayLast !== undefined || data.displayNo !== undefined;
+  var lock = editing ? LockService.getScriptLock() : null;
+  if (lock && !lock.tryLock(20000)) fail_('BUSY');
+  try {
+    var auth = mlIdentityContext_(book, data, 'confirm');
+    var found = auth.row;
+    var active = auth.session;
+    var studentId = String(found.student_id);
+    var expiresAt = mlNow_() + ML_CLAIM_TTL_MS;
+    var payload = ['S', expiresAt, found._row, Utilities.getUuid().replace(/-/g, '')].join('.');
+    var token = payload + '.' + mlClaimSignature_(found, payload);
+    if (editing) mlEditDisplay_(auth, data);
+    var duplicateNo = Boolean(mlParseJsonSafe_(found.display_discrepancy, {}).duplicateDisplayNo);
+    // These contiguous columns are presence metadata, never an exclusive lease.
+    found.attendance_status = 'PRESENT';
+    found.claim_hash = digest_(token);
+    found.claim_expires_at = expiresAt;
+    mlPatchStudentFields_(auth, ['attendance_status', 'claim_hash', 'claim_expires_at']);
+    mlAudit_(book, active.session_id, 'student', 'CONFIRM_IDENTITY', studentId, { edited: editing, dupNo: duplicateNo });
+    SpreadsheetApp.flush();
+  } finally {
+    if (lock) lock.releaseLock();
   }
-  found.updated_at = mlIso_(now);
-
-  mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, found, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
-  mlAudit_(book, active.session_id, 'student', 'CONFIRM_IDENTITY', studentId, { edited: changedFields.length > 0, dupNo: duplicateNo });
-  SpreadsheetApp.flush();
-
-  return {
+  var result = {
     session: mlPublicSessionView_(active, false),
-    claimToken: tokenToReturn,
-    claimExpiresAt: found.claim_expires_at,
+    claimToken: token,
+    claimExpiresAt: expiresAt,
     student: {
       studentId: studentId,
-      displayFirst: dispFirst,
-      displayLast: dispLast,
-      displayNo: dispNo,
+      displayFirst: String(found.display_first || found.roster_first || ''),
+      displayLast: String(found.display_last || found.roster_last || ''),
+      displayNo: Number(found.display_no != null ? found.display_no : found.roster_no),
       room: active.room,
       discrepancyWarning: duplicateNo ? 'เลขที่แสดงผลซ้ำกับผู้อื่นในห้อง ระบบบันทึกหมายเหตุไว้ให้ครูตรวจสอบแล้ว โดยยังคงใช้รหัสนักเรียนเดิมเป็นหลัก' : null
     }
   };
+  if (data.menu === 'pre' || data.menu === 'post') {
+    result.snapshot = mlStudentSnapshotFromAuth_(auth, data, receivedAt);
+  }
+  return result;
 }
 
 /** Verify server-issued student claim against exact session + studentId (never trusts client room/no/name). */
-function mlRequireStudentClaim_(book, data, allowArchivedRead) {
+function mlRequireStudentClaim_(book, data, allowArchivedRead, singleStudent) {
   var sessionId = String(data && data.sessionId || '');
   var studentId = mlValidateStudentId_(data && data.studentId);
   var claimToken = String(data && data.claimToken || '');
-  if (!sessionId || !/^[a-f0-9]{64}$/.test(claimToken)) fail_('CLAIM_INVALID');
+  var signed = /^(S\.(\d{1,13})\.(\d{1,6})\.[a-f0-9]{32})\.([a-f0-9]{64})$/.exec(claimToken);
+  if (!sessionId || (!signed && !/^[a-f0-9]{64}$/.test(claimToken))) fail_('CLAIM_INVALID');
 
   var session = mlFindSession_(book, sessionId);
   if (!session || session.lifecycle_status !== 'READY') fail_('SESSION_CHANGED');
@@ -1592,22 +1660,22 @@ function mlRequireStudentClaim_(book, data, allowArchivedRead) {
     if (reqRoom.classroom !== session.room) fail_('INVALID_ROOM');
   }
 
-  var respTab = mlRoundTabName_(session, 'Responses');
-  var rows = mlReadTab_(book, respTab);
-  var found = null;
-  for (var i = 0; i < rows.length; i++) {
-    if (String(rows[i].student_id) === studentId) { found = rows[i]; break; }
+  var auth = mlStudentRecord_(book, session, studentId, singleStudent && signed ? Number(signed[3]) : null);
+  auth.isActive = isActive;
+  var found = auth.row;
+  if (!found || String(found.roster_status || 'ACTIVE') !== 'ACTIVE') fail_('CLAIM_INVALID');
+  if (signed) {
+    if (!equal_(mlClaimSignature_(found, signed[1]), signed[4])) fail_('CLAIM_INVALID');
+    if (Number(signed[2]) <= mlNow_()) fail_('CLAIM_EXPIRED');
+  } else {
+    // Allow an in-flight login issued before the multi-device upgrade.
+    if (!found.claim_hash || !equal_(String(found.claim_hash), digest_(claimToken))) fail_('CLAIM_INVALID');
+    if (!(mlParseNullableNum_(found.claim_expires_at) > mlNow_())) fail_('CLAIM_EXPIRED');
   }
-  if (!found || !found.claim_hash || !equal_(String(found.claim_hash), digest_(claimToken))) {
-    fail_('CLAIM_INVALID');
-  }
-  var exp = mlParseNullableNum_(found.claim_expires_at) || 0;
-  if (!allowArchivedRead && exp <= mlNow_()) fail_('CLAIM_EXPIRED');
-
-  return { session: session, row: found, rows: rows, respTab: respTab, isActive: isActive };
+  return auth;
 }
 
-/** Teacher reset claim so a student can switch devices; never clears submitted answers. */
+/** Teacher revocation invalidates all existing logins, preserving submitted answers. */
 function mlResetClaim_(book, data) {
   var s = mlResolveTeacherSession_(book, data.sessionId);
   if (mlEffectivePhase_(s) === 'ARCHIVED') fail_('SESSION_ARCHIVED');
@@ -1626,6 +1694,7 @@ function mlResetClaim_(book, data) {
   found.updated_at = mlIso_();
 
   mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, found, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
+  if (typeof mlMarkQuizChange_ === 'function') mlMarkQuizChange_();
   mlAudit_(book, s.session_id, 'teacher', 'RESET_CLAIM', studentId, { count: found.claim_reset_count });
   SpreadsheetApp.flush();
   return { reset: true, studentId: studentId, resetCount: found.claim_reset_count };

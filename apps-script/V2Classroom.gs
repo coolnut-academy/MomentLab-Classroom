@@ -14,255 +14,362 @@ function mlRound1_(num) {
   return Math.round(num * 10) / 10;
 }
 
-/** Student snapshot — returns ONLY data permitted for the current server phase, zero answer keys. */
-function mlStudentSnapshot_(book, data) {
-  var auth = mlRequireStudentClaim_(book, data, true);
+// The room gate controls new starts. A student's deadline belongs to the round,
+// student and quiz, independently of browser, teacher pacing cues and reloads.
+var ML_INDIVIDUAL_QUIZ_MS = 4 * 60 * 1000;
+
+function mlQuizKey_(s, kind, studentId) {
+  return 'ml:quiz:' + s.session_id + ':' + kind + ':' + studentId;
+}
+
+function mlQuizLock_(fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(12000)) fail_('BUSY');
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+// Keep ONLY unfinished attempts in durable Script Properties. Starting or editing
+// a draft never queues a full spreadsheet read/write behind other learners.
+function mlMarkQuizChange_() {
+  PropertiesService.getScriptProperties().setProperty('ml:lastQuizChange', String(mlNow_()));
+}
+
+function mlOpenQuiz_(key, auth, kind, receivedAt) {
+  return mlQuizLock_(function () {
+    var props = PropertiesService.getScriptProperties();
+    var state = mlParseJsonSafe_(props.getProperty(key), null);
+    if (!state) {
+      // A receipt, claim reset, or phase could have changed after authentication
+      // but before acquiring this lock. Re-read only for overlapping writes.
+      if (Number(props.getProperty('ml:lastQuizChange')) >= receivedAt) {
+        var current = mlGetActiveSession_(auth.book);
+        if (!current || current.session_id !== auth.session.session_id || current.phase !== auth.session.phase) fail_('BUSY');
+        var fresh = mlStudentRecord_(auth.book, current, String(auth.row.student_id), auth.row._row).row;
+        if (!fresh || Number(fresh.claim_reset_count || 0) !== Number(auth.row.claim_reset_count || 0)) fail_('CLAIM_INVALID');
+        if (fresh[kind + '_receipt']) {
+          auth.row = fresh;
+          return null;
+        }
+      }
+      var now = mlNow_();
+      state = { id: mlShortId_(), startedAt: now, deadlineAt: now + ML_INDIVIDUAL_QUIZ_MS, draft: { answers: {} } };
+      props.setProperty(key, JSON.stringify(state));
+    }
+    return state;
+  });
+}
+
+function mlQuizReceipt_(s, row, kind) {
+  if (!row[kind + '_receipt']) return null;
+  var meta = mlParseJsonSafe_(row[kind + '_answers_json'], {});
+  return {
+    receipt: String(row[kind + '_receipt']),
+    submittedAtServer: mlParseNullableNum_(row[kind + '_submitted_at']),
+    sessionId: s.session_id,
+    source: row[kind + '_source'] || 'digital',
+    autoFilled: meta.autoFilled || []
+  };
+}
+
+function mlStudentSnapshot_(book, data, receivedAt) {
+  return mlStudentSnapshotFromAuth_(mlRequireStudentClaim_(book, data, true, true), data, receivedAt);
+}
+
+function mlStudentSnapshotFromAuth_(auth, data, receivedAt) {
   var s = auth.session;
   var row = auth.row;
-  var now = mlNow_();
-  var eff = mlEffectivePhase_(s, now);
-  var rosterNo = Number(row.roster_no);
-
-  var out = {
-    session: mlPublicSessionView_(s, false),
-    student: {
-      studentId: String(row.student_id),
-      displayFirst: String(row.display_first || row.roster_first || ''),
-      displayLast: String(row.display_last || row.roster_last || ''),
-      displayNo: Number(row.display_no != null ? row.display_no : row.roster_no),
-      room: s.room
-    },
-    preReceipt: row.pre_receipt ? {
-      receipt: String(row.pre_receipt),
-      submittedAtServer: mlParseNullableNum_(row.pre_submitted_at),
-      sessionId: s.session_id,
-      source: row.pre_source || 'digital'
-    } : null,
-    postReceipt: row.post_receipt ? {
-      receipt: String(row.post_receipt),
-      submittedAtServer: mlParseNullableNum_(row.post_submitted_at),
-      sessionId: s.session_id,
-      source: row.post_source || 'digital'
-    } : null,
-    preQuiz: null,
-    postQuiz: null,
-    group: null
+  var eff = mlEffectivePhase_(s);
+  var menu = data.menu;
+  // Older clients request the current quiz without a menu. Explicit room, group,
+  // wait and identity checks can never start an individual clock.
+  var kind = menu || (eff === 'PRE_OPEN' ? 'pre' : eff === 'POST_OPEN' ? 'post' : '');
+  var out = { preQuiz: null, postQuiz: null, group: null };
+  if (auth.isActive && eff !== 'ARCHIVED') {
+    var props = PropertiesService.getScriptProperties();
+    var timedOut = false;
+    ['pre', 'post'].forEach(function (name) {
+      if (row[name + '_receipt']) return;
+      var key = mlQuizKey_(s, name, row.student_id);
+      var state = mlParseJsonSafe_(props.getProperty(key), null);
+      if (!state && kind === name && eff === name.toUpperCase() + '_OPEN') {
+        state = mlOpenQuiz_(key, auth, name, receivedAt);
+        row = auth.row;
+      }
+      if (!state) return;
+      if (mlNow_() >= state.deadlineAt) {
+        timedOut = true;
+        return;
+      }
+      out[name + 'InProgress'] = true;
+      if (kind !== name) return;
+      var quiz = name === 'pre'
+        ? mlPublicPreQuizPayload_(mlGeneratePreQuiz_(s, String(row.student_id), Number(row.roster_no)),
+            !s.config.splitPredictGate || Boolean(s.config.predictUnlocked))
+        : mlPublicPostQuizPayload_(mlGeneratePostQuiz_(s, String(row.student_id), Number(row.roster_no)));
+      quiz.attemptId = state.id;
+      quiz.startedAt = state.startedAt;
+      quiz.deadlineAt = state.deadlineAt;
+      quiz.draft = state.draft;
+      out[name + 'Quiz'] = quiz;
+    });
+    if (timedOut) {
+      // One wake-up can finish the whole wave, even for students who went offline.
+      mlFinishDueQuizzes_(auth.book, s, false, false);
+      row = mlReadTab_(auth.book, auth.respTab).filter(function (r) { return String(r.student_id) === String(row.student_id); })[0];
+      if (!row) fail_('SESSION_CHANGED');
+    }
+  }
+  out.student = {
+    studentId: String(row.student_id),
+    displayFirst: String(row.display_first || row.roster_first || ''),
+    displayLast: String(row.display_last || row.roster_last || ''),
+    displayNo: Number(row.display_no != null ? row.display_no : row.roster_no),
+    room: s.room
   };
-
-  if (eff === 'PRE_OPEN' && !row.pre_receipt) {
-    var fullPre = mlGeneratePreQuiz_(s, String(row.student_id), rosterNo);
-    var unlocked = !s.config.splitPredictGate || Boolean(s.config.predictUnlocked);
-    out.preQuiz = mlPublicPreQuizPayload_(fullPre, unlocked);
+  out.preReceipt = mlQuizReceipt_(s, row, 'pre');
+  out.postReceipt = mlQuizReceipt_(s, row, 'post');
+  if ((!menu || menu === 'group' || menu === 'room') &&
+      ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0) {
+    out.group = mlStudentGroupContext_(auth.book, s, String(row.student_id), eff);
   }
-
-  if (eff === 'POST_OPEN' && !row.post_receipt) {
-    var fullPost = mlGeneratePostQuiz_(s, String(row.student_id), rosterNo);
-    out.postQuiz = mlPublicPostQuizPayload_(fullPost);
-  }
-
-  // Group workspace context (minimal, no names of unrelated students)
-  if (['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS', 'B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].indexOf(eff) >= 0) {
-    out.group = mlStudentGroupContext_(book, s, String(row.student_id), eff);
-  }
-
+  out.session = mlPublicSessionView_(s, false);
   return out;
 }
 
-/** Submit Precheck (Q1–Q3) + Predict (Q4) atomically with idempotency and server grading. */
-function mlSubmitPre_(book, data) {
-  var auth = mlRequireStudentClaim_(book, data, true);
+// Patch only edited fields. An idle second device must never clear another
+// device's answers, including when its local countdown expires.
+function mlSaveQuizDraft_(book, data, receivedAt) {
+  var kind = data.kind;
+  if (kind !== 'pre' && kind !== 'post') fail_('INVALID_REQUEST');
+  var auth = mlRequireStudentClaim_(book, data, false, true);
   var s = auth.session;
-  var row = auth.row;
-  var respTab = auth.respTab;
-
-  var submissionKey = mlCleanText_(data.submissionKey || '', 100);
-  if (!/^[a-zA-Z0-9_-]{16,100}$/.test(submissionKey)) fail_('INVALID_REQUEST');
-
-  var rosterNo = Number(row.roster_no);
-  var fullQuiz = mlGeneratePreQuiz_(s, String(row.student_id), rosterNo);
-  var allowPartial = Boolean(data.allowPartial);
-  var resolved = mlResolveCanonicalAnswers_(fullQuiz, data.answers, allowPartial);
-
-  var predictPos = null;
-  if (data.predictPositionCm !== null && data.predictPositionCm !== undefined && data.predictPositionCm !== '') {
-    predictPos = Number(data.predictPositionCm);
-    if (!Number.isFinite(predictPos) || predictPos < 0 || predictPos > 100) fail_('INVALID_ANSWERS');
-    predictPos = Math.round(predictPos * 10) / 10;
-  } else if (!allowPartial) {
-    fail_('INVALID_ANSWERS');
-  }
-  var predictReason = mlCleanText_(data.predictReason || '', 300);
-  if (!allowPartial && !predictReason) fail_('INVALID_ANSWERS');
-
-  var normalizedPayload = {
-    opaque: resolved.opaque,
-    canonical: resolved.canonical,
-    predictPositionCm: predictPos,
-    predictReason: predictReason
-  };
-
-  // Idempotent retry check works even after PRE_CLOSED / deadline passed!
-  if (row.pre_receipt) {
-    var prevAns = mlParseJsonSafe_(row.pre_answers_json, {});
-    var prevPos = mlParseNullableNum_(row.predict_position_cm);
-    var prevReason = String(row.predict_reason || '');
-    var sameKey = String(row.pre_submission_key || '') === submissionKey;
-    var sameAns = JSON.stringify(prevAns.canonical || {}) === JSON.stringify(resolved.canonical)
-      && prevPos === predictPos
-      && prevReason === predictReason;
-    if (sameKey && sameAns) {
-      return {
-        accepted: true,
-        idempotent: true,
-        receipt: String(row.pre_receipt),
-        submittedAtServer: mlParseNullableNum_(row.pre_submitted_at),
-        sessionId: s.session_id
-      };
-    }
-    fail_('SUBMISSION_CONFLICT');
-  }
-
-  // Enforce active session + live phase (teacher manually closes; timer never auto-locks students out)
-  if (!auth.isActive) fail_('SESSION_CHANGED');
-  var now = mlNow_();
-  if (s.phase !== 'PRE_OPEN') fail_('NOT_OPEN');
-  if (s.config.splitPredictGate && !s.config.predictUnlocked) fail_('PREDICT_LOCKED');
-
-  var graded = mlGradePre_(fullQuiz, resolved.canonical);
-  var receipt = 'PRE-' + mlShortId_();
-
-  row.pre_item_version = fullQuiz.version;
-  row.pre_parameters_json = JSON.stringify({
-    rosterNo: rosterNo,
-    items: fullQuiz.items.map(function (it) {
-      return { questionId: it.questionId, params: it.params, choiceOrder: it.choices.map(function (c) { return c.canonicalId; }) };
-    })
+  var receipt = mlQuizReceipt_(s, auth.row, kind);
+  if (receipt) return receipt;
+  var key = mlQuizKey_(s, kind, auth.row.student_id);
+  var patch = data.patch;
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) fail_('INVALID_REQUEST');
+  return mlQuizLock_(function () {
+    var props = PropertiesService.getScriptProperties();
+    var state = mlParseJsonSafe_(props.getProperty(key), null);
+    if (!state || state.id !== data.attemptId) fail_('NOT_OPEN');
+    if (receivedAt >= state.deadlineAt) fail_('DEADLINE_PASSED');
+    var d = state.draft;
+    Object.keys(patch).forEach(function (field) {
+      var val = String(patch[field] == null ? '' : patch[field]);
+      if ((kind === 'pre' ? /^PRE-[123]$/ : /^POST-[1234]$/).test(field)) {
+        if (!/^O[1-4]$/.test(val)) fail_('INVALID_ANSWERS');
+        d.answers[field] = val;
+      } else if (kind === 'pre' && (field === 'predictPositionCm' || field === 'predictReason')) {
+        if (s.config.splitPredictGate && !s.config.predictUnlocked) fail_('PREDICT_LOCKED');
+        if (field === 'predictReason') d.predictReason = mlCleanText_(val, 300);
+        else d.predictPositionCm = val.trim() && Number.isFinite(Number(val)) && Number(val) >= 0 && Number(val) <= 100 ? Number(val) : '';
+      } else if (kind === 'post' && field === 'selfAssess' && ML_SELF_ASSESS_OPTIONS.some(function (opt) { return opt.id === val; })) {
+        d.selfAssess = val;
+      } else if (kind === 'post' && field === 'nextStep') {
+        d.nextStep = mlCleanText_(val, 140);
+      } else fail_('INVALID_ANSWERS');
+    });
+    props.setProperty(key, JSON.stringify(state));
+    return { saved: true, serverNow: mlNow_(), deadlineAt: state.deadlineAt };
   });
-  row.pre_answers_json = JSON.stringify({ opaque: normalizedPayload.opaque, canonical: normalizedPayload.canonical });
-  row.pre_correct_q1 = graded.pre_correct_q1;
-  row.pre_correct_q2 = graded.pre_correct_q2;
-  row.pre_correct_q3 = graded.pre_correct_q3;
-  row.pre_raw_score = graded.pre_raw_score;
-  row.pre_submitted_at = now;
-  row.pre_receipt = receipt;
-  row.pre_submission_key = submissionKey;
-  row.predict_position_cm = predictPos;
-  row.predict_reason = predictReason;
-  row.predict_spec_id = fullQuiz.predict.specId;
-  row.pre_source = allowPartial ? 'digital_partial' : 'digital';
-  row.attendance_status = 'PRESENT';
-  row.attempt_status = allowPartial ? 'PRE_PARTIAL' : 'PRE_SUBMITTED';
-  row.updated_at = mlIso_(now);
-
-  mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, row, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
-  SpreadsheetApp.flush();
-
-  // Targeted single-cell persistence readback (39x lighter under global lock)
-  var vSheet = book.getSheetByName(respTab);
-  var vHeaders = mlSheetHeaders_(vSheet);
-  var vRecCol = vHeaders.indexOf('pre_receipt');
-  var confirmedReceipt = (vSheet && row._row && vRecCol >= 0) ? String(vSheet.getRange(row._row, vRecCol + 1, 1, 1).getValues()[0][0] || '') : '';
-  if (confirmedReceipt !== receipt) fail_('STORAGE_UNCONFIRMED');
-
-  mlAudit_(book, s.session_id, 'student', 'SUBMIT_PRE', String(row.student_id), { receipt: receipt, source: row.pre_source });
-  return {
-    accepted: true,
-    receipt: receipt,
-    submittedAtServer: now,
-    sessionId: s.session_id
-  };
 }
 
-/** Submit Postcheck (Q1–Q4) + Exit Ticket (5–6) atomically with idempotency and server grading. */
-function mlSubmitPost_(book, data) {
-  var auth = mlRequireStudentClaim_(book, data, true);
-  var s = auth.session;
-  var row = auth.row;
-  var respTab = auth.respTab;
-
-  var submissionKey = mlCleanText_(data.submissionKey || '', 100);
-  if (!/^[a-zA-Z0-9_-]{16,100}$/.test(submissionKey)) fail_('INVALID_REQUEST');
-
+// One grading path for manual, partial and timed submissions. Random choices
+// are recorded with provenance, but only the student's own answers are graded.
+function mlRecordQuiz_(s, row, kind, data, state, automatic, now) {
+  var pre = kind === 'pre';
+  var prefix = kind.toUpperCase();
   var rosterNo = Number(row.roster_no);
-  var fullQuiz = mlGeneratePostQuiz_(s, String(row.student_id), rosterNo);
-  var allowPartial = Boolean(data.allowPartial);
-  var resolved = mlResolveCanonicalAnswers_(fullQuiz, data.answers, allowPartial);
-
-  var selfAssess = data.selfAssess ? String(data.selfAssess).trim() : null;
-  var validSelf = ML_SELF_ASSESS_OPTIONS.map(function (o) { return o.id; });
-  if (selfAssess) {
-    if (validSelf.indexOf(selfAssess) < 0) fail_('INVALID_ANSWERS');
-  } else if (!allowPartial) {
-    fail_('INVALID_ANSWERS');
-  }
-  var nextStep = mlCleanText_(data.nextStep || '', 140);
-  if (!allowPartial && !nextStep) fail_('INVALID_ANSWERS');
-
-  // Idempotent retry check works even after POST_CLOSED!
-  if (row.post_receipt) {
-    var prevAns = mlParseJsonSafe_(row.post_answers_json, {});
-    var sameKey = String(row.post_submission_key || '') === submissionKey;
-    var sameAns = JSON.stringify(prevAns.canonical || {}) === JSON.stringify(resolved.canonical)
-      && String(row.self_assess || '') === String(selfAssess || '')
-      && String(row.next_step || '') === nextStep;
-    if (sameKey && sameAns) {
-      return {
-        accepted: true,
-        idempotent: true,
-        receipt: String(row.post_receipt),
-        submittedAtServer: mlParseNullableNum_(row.post_submitted_at),
-        sessionId: s.session_id
-      };
+  var quiz = pre ? mlGeneratePreQuiz_(s, String(row.student_id), rosterNo) : mlGeneratePostQuiz_(s, String(row.student_id), rosterNo);
+  var partial = automatic || Boolean(data.allowPartial);
+  var resolved = mlResolveCanonicalAnswers_(quiz, data.answers, partial);
+  var position = null, reason = '', self = null, next = '';
+  if (pre) {
+    if (data.predictPositionCm != null && data.predictPositionCm !== '') {
+      position = Number(data.predictPositionCm);
+      if (!Number.isFinite(position) || position < 0 || position > 100) fail_('INVALID_ANSWERS');
+      position = mlRound1_(position);
     }
-    fail_('SUBMISSION_CONFLICT');
+    reason = mlCleanText_(data.predictReason || '', 300);
+    if (!partial && (position === null || !reason)) fail_('INVALID_ANSWERS');
+  } else {
+    self = data.selfAssess ? String(data.selfAssess).trim() : null;
+    if (self && !ML_SELF_ASSESS_OPTIONS.some(function (opt) { return opt.id === self; })) fail_('INVALID_ANSWERS');
+    next = mlCleanText_(data.nextStep || '', 140);
+    if (!partial && (!self || !next)) fail_('INVALID_ANSWERS');
   }
 
-  if (!auth.isActive) fail_('SESSION_CHANGED');
-  var now = mlNow_();
-  if (s.phase !== 'POST_OPEN') fail_('NOT_OPEN');
+  if (row[kind + '_receipt']) {
+    var prev = mlParseJsonSafe_(row[kind + '_answers_json'], {});
+    var same = String(row[kind + '_submission_key']) === data.submissionKey
+      && JSON.stringify(prev.canonical || {}) === JSON.stringify(resolved.canonical)
+      && (pre ? mlParseNullableNum_(row.predict_position_cm) === position && String(row.predict_reason || '') === reason
+        : String(row.self_assess || '') === String(self || '') && String(row.next_step || '') === next);
+    if (!same) fail_('SUBMISSION_CONFLICT');
+    return false;
+  }
 
-  var graded = mlGradePost_(fullQuiz, resolved.canonical);
-  var receipt = 'POST-' + mlShortId_();
-
-  row.post_item_version = fullQuiz.version;
-  row.post_parameters_json = JSON.stringify({
+  var graded = pre ? mlGradePre_(quiz, resolved.canonical) : mlGradePost_(quiz, resolved.canonical);
+  var filled = [];
+  if (automatic) {
+    quiz.items.forEach(function (item) {
+      if (resolved.opaque[item.questionId]) return;
+      var idx = Math.floor(Math.random() * item.choices.length);
+      resolved.opaque[item.questionId] = 'O' + (idx + 1);
+      resolved.canonical[item.questionId] = item.choices[idx].canonicalId;
+      filled.push(item.questionId);
+    });
+    if (pre && position === null && (!s.config.splitPredictGate || s.config.predictUnlocked)) {
+      position = Math.floor(Math.random() * 201) / 2;
+      filled.push('PREDICT-4');
+    }
+  }
+  if (state) {
+    resolved.startedAt = state.startedAt;
+    resolved.deadlineAt = state.deadlineAt;
+    resolved.autoFilled = filled;
+  }
+  row[kind + '_item_version'] = quiz.version;
+  row[kind + '_parameters_json'] = JSON.stringify({
     rosterNo: rosterNo,
-    items: fullQuiz.items.map(function (it) {
+    items: quiz.items.map(function (it) {
       return { questionId: it.questionId, params: it.params, choiceOrder: it.choices.map(function (c) { return c.canonicalId; }) };
     })
   });
-  row.post_answers_json = JSON.stringify({ opaque: resolved.opaque, canonical: resolved.canonical });
-  row.post_correct_q1 = graded.post_correct_q1;
-  row.post_correct_q2 = graded.post_correct_q2;
-  row.post_correct_q3 = graded.post_correct_q3;
-  row.post_correct_q4 = graded.post_correct_q4;
-  row.post_raw_score = graded.post_raw_score;
-  row.post_submitted_at = now;
-  row.post_receipt = receipt;
-  row.post_submission_key = submissionKey;
-  row.self_assess = selfAssess;
-  row.next_step = nextStep;
-  row.post_source = allowPartial ? 'digital_partial' : 'digital';
-  row.attendance_status = 'PRESENT';
-  row.attempt_status = allowPartial ? 'POST_PARTIAL' : 'POST_SUBMITTED';
+  row[kind + '_answers_json'] = JSON.stringify(resolved);
+  Object.keys(graded).forEach(function (field) { row[field] = graded[field]; });
+  row[kind + '_submitted_at'] = automatic ? Math.min(now, state.deadlineAt) : now;
+  row[kind + '_receipt'] = prefix + '-' + mlShortId_();
+  row[kind + '_submission_key'] = automatic ? 'timeout-' + state.id : data.submissionKey;
+  row[kind + '_source'] = automatic ? (now < state.deadlineAt ? 'digital_archive' : 'digital_timeout') : partial ? 'digital_partial' : 'digital';
+  row.attempt_status = prefix + (automatic ? '_AUTO' : partial ? '_PARTIAL' : '_SUBMITTED');
   row.updated_at = mlIso_(now);
+  if (pre) {
+    row.predict_position_cm = position;
+    row.predict_reason = reason;
+    row.predict_spec_id = quiz.predict.specId;
+  } else {
+    row.self_assess = self;
+    row.next_step = next;
+  }
+  return true;
+}
 
-  mlUpsertTabRow_(book, respTab, ML_ROUND_HEADERS.responses, null, row, ['session_id', 'student_id', 'roster_first', 'roster_last', 'display_first', 'display_last', 'room']);
+// Hold the write lock through a single flush and receipt read-back. Only touch
+// quiz columns. Concurrent logins update a disjoint set of columns.
+function mlPersistQuizzes_(sheet, headers, rows, checks) {
+  var first = headers.indexOf('pre_item_version');
+  var last = headers.indexOf('updated_at');
+  if (first < 0 || last < first || headers.slice(first, last + 1).join('|') !==
+      ML_ROUND_HEADERS.responses.slice(ML_ROUND_HEADERS.responses.indexOf('pre_item_version')).join('|')) {
+    fail_('STORAGE_UNCONFIRMED');
+  }
+  var columns = headers.slice(first, last + 1);
+  for (var i = 0; i < rows.length;) {
+    var start = rows[i]._row;
+    var matrix = [];
+    while (i < rows.length && rows[i]._row === start + matrix.length) {
+      var row = rows[i++];
+      matrix.push(columns.map(function (h) { return mlCellForSheet_(row[h]); }));
+    }
+    sheet.getRange(start, first + 1, matrix.length, columns.length).setValues(matrix);
+  }
   SpreadsheetApp.flush();
+  mlMarkQuizChange_();
+  var top = rows[0]._row;
+  var from = headers.indexOf(checks[0].kind + '_receipt');
+  var to = from;
+  checks.forEach(function (c) {
+    var col = headers.indexOf(c.kind + '_receipt');
+    from = Math.min(from, col);
+    to = Math.max(to, col);
+  });
+  var saved = sheet.getRange(top, from + 1, rows[rows.length - 1]._row - top + 1, to - from + 1).getValues();
+  checks.forEach(function (c) {
+    var key = c.kind + '_receipt';
+    if (saved[c.row._row - top][headers.indexOf(key) - from] !== c.row[key]) fail_('STORAGE_UNCONFIRMED');
+  });
+}
 
-  var vPostSheet = book.getSheetByName(respTab);
-  var vPostHeaders = mlSheetHeaders_(vPostSheet);
-  var vPostRecCol = vPostHeaders.indexOf('post_receipt');
-  var confirmedPostReceipt = (vPostSheet && row._row && vPostRecCol >= 0) ? String(vPostSheet.getRange(row._row, vPostRecCol + 1, 1, 1).getValues()[0][0] || '') : '';
-  if (confirmedPostReceipt !== receipt) fail_('STORAGE_UNCONFIRMED');
+function mlFinishDueQuizzes_(book, s, alreadyLocked, archive) {
+  var props = PropertiesService.getScriptProperties();
+  var prefix = 'ml:quiz:' + s.session_id + ':';
+  var pending = { pre: 0, post: 0 };
+  function dueStates() {
+    pending.pre = pending.post = 0;
+    var all = props.getProperties();
+    var due = {};
+    Object.keys(all).forEach(function (key) {
+      if (key.indexOf(prefix) !== 0) return;
+      var state = mlParseJsonSafe_(all[key], null);
+      if (state && (archive || state.deadlineAt <= mlNow_())) due[key] = state;
+      else if (state) pending[key.slice(prefix.length).split(':')[0]]++;
+    });
+    return due;
+  }
+  function commit(due) {
+    var keys = Object.keys(due);
+    if (!keys.length) return;
+    var tab = mlRoundTabName_(s, 'Responses');
+    var meta = {};
+    var changed = [], checks = [];
+    var now = mlNow_();
+    mlReadTab_(book, tab, meta).forEach(function (row) {
+      var dirty = false;
+      ['pre', 'post'].forEach(function (kind) {
+        var state = due[mlQuizKey_(s, kind, row.student_id)];
+        if (!state || row[kind + '_receipt']) return;
+        mlRecordQuiz_(s, row, kind, state.draft, state, true, now);
+        dirty = true;
+        checks.push({ row: row, kind: kind });
+      });
+      if (dirty) changed.push(row);
+    });
+    if (changed.length) {
+      mlPersistQuizzes_(meta.sheet, meta.headers, changed, checks);
+      mlAudit_(book, s.session_id, 'system', 'AUTO_SUBMIT', s.tab_name, { count: checks.length, archive: archive });
+    }
+    keys.forEach(function (key) { props.deleteProperty(key); });
+  }
+  var due = dueStates();
+  if (!Object.keys(due).length) return pending;
+  if (alreadyLocked) commit(due);
+  else mlQuizLock_(function () { commit(dueStates()); });
+  return pending;
+}
 
-  mlAudit_(book, s.session_id, 'student', 'SUBMIT_POST', String(row.student_id), { receipt: receipt, source: row.post_source });
-  return {
-    accepted: true,
-    receipt: receipt,
-    submittedAtServer: now,
-    sessionId: s.session_id
-  };
+// Called within the existing script write lock. Legacy clients can submit
+// directly while the teacher gate is open, but cannot restart a running quiz.
+function mlSubmitQuiz_(book, data, kind, receivedAt) {
+  var auth = mlRequireStudentClaim_(book, data, true, true);
+  var s = auth.session, row = auth.row;
+  var key = mlQuizKey_(s, kind, row.student_id);
+  var props = PropertiesService.getScriptProperties();
+  var state = mlParseJsonSafe_(props.getProperty(key), null);
+  var previous = mlQuizReceipt_(s, row, kind);
+  if (previous && /^digital_(timeout|archive)$/.test(previous.source)) {
+    previous.accepted = previous.idempotent = true;
+    return previous;
+  }
+  if (!/^[a-zA-Z0-9_-]{16,100}$/.test(String(data.submissionKey || ''))) fail_('INVALID_REQUEST');
+  if (!previous) {
+    if (!auth.isActive) fail_('SESSION_CHANGED');
+    if (s.phase === 'ARCHIVED' || (!state && s.phase !== kind.toUpperCase() + '_OPEN')) fail_('NOT_OPEN');
+    if (data.attemptId && (!state || state.id !== data.attemptId)) fail_('NOT_OPEN');
+  }
+  var automatic = !previous && state && receivedAt >= state.deadlineAt;
+  if (!previous && !automatic && kind === 'pre' && s.config.splitPredictGate && !s.config.predictUnlocked) fail_('PREDICT_LOCKED');
+  var changed = mlRecordQuiz_(s, row, kind, automatic ? state.draft : data, state, automatic, receivedAt);
+  if (changed) {
+    mlPersistQuizzes_(auth.sheet, auth.headers, [row], [{ row: row, kind: kind }]);
+    if (state) props.deleteProperty(key);
+    mlAudit_(book, s.session_id, automatic ? 'system' : 'student', 'SUBMIT_' + kind.toUpperCase(), String(row.student_id),
+      { receipt: row[kind + '_receipt'], source: row[kind + '_source'] });
+  }
+  var result = mlQuizReceipt_(s, row, kind);
+  result.accepted = true;
+  if (!changed) result.idempotent = true;
+  return result;
 }
 
 // ============================================================================
@@ -518,7 +625,7 @@ function mlLookupPeerMember_(book, data) {
   var s = auth.session;
   var eff = mlEffectivePhase_(s);
   if (eff !== 'GROUP_REGISTER' && eff !== 'GROUP_UPLOAD') fail_('NOT_OPEN');
-  mlRateLimit_('peer_lookup', String(auth.row.student_id) + ':' + mlCleanText_(data.deviceId || '', 64), 30, 60);
+  mlRateLimit_('peer_lookup', s.session_id + ':' + String(auth.row.student_id), 60, 60);
 
   var targetId = mlValidateStudentId_(data.memberStudentId);
   var found = null;
@@ -1524,6 +1631,8 @@ function mlTeacherDeleteSubmission_(book, data) {
   mlAudit_(book, s.session_id, 'teacher', 'TEACHER_DELETE_SUBMISSION', studentId + ':' + target, {});
   SpreadsheetApp.flush();
 
+  mlMarkQuizChange_();
+  PropertiesService.getScriptProperties().deleteProperty(mlQuizKey_(s, target, studentId));
   return { deleted: true, studentId: studentId, target: target };
 }
 
@@ -1642,7 +1751,7 @@ function mlCanonicalDist_(respRows, prefix, itemIds) {
 
     respRows.forEach(function (r) {
       var parsed = mlParseJsonSafe_(r[ansCol], null);
-      var canon = parsed && parsed.canonical ? parsed.canonical[qid] : null;
+      var canon = parsed && parsed.canonical && (parsed.autoFilled || []).indexOf(qid) < 0 ? parsed.canonical[qid] : null;
       if (canon) {
         validN++;
         counts[canon] = (counts[canon] || 0) + 1;
@@ -1674,6 +1783,7 @@ function mlPredictHistogram_(respRows) {
   var buckets = {};
   var n = 0;
   respRows.forEach(function (r) {
+    if ((mlParseJsonSafe_(r.pre_answers_json, {}).autoFilled || []).indexOf('PREDICT-4') >= 0) return;
     var pos = mlParseNullableNum_(r.predict_position_cm);
     if (pos !== null) {
       n++;
@@ -1729,6 +1839,7 @@ function mlComputeStarHighlights_(grpRows, revRows, presenterGroupId) {
 /** Teacher-only full dashboard for ONE selected round (never scans historical tabs). */
 function mlDashboard_(book, data) {
   var s = mlResolveTeacherSession_(book, data && data.sessionId);
+  var pending = mlFinishDueQuizzes_(book, s, false, false);
   var eff = mlEffectivePhase_(s);
   var respRows = mlReadTab_(book, mlRoundTabName_(s, 'Responses'));
   var grpRows = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
@@ -1762,6 +1873,7 @@ function mlDashboard_(book, data) {
       preSubmittedAt: mlParseNullableNum_(r.pre_submitted_at),
       preReceipt: r.pre_receipt || null,
       preSource: r.pre_source || null,
+      preAutoFilled: mlParseJsonSafe_(r.pre_answers_json, {}).autoFilled || [],
       preCorrect: [mlParseNullableNum_(r.pre_correct_q1), mlParseNullableNum_(r.pre_correct_q2), mlParseNullableNum_(r.pre_correct_q3)],
       preRawScore: mlParseNullableNum_(r.pre_raw_score),
       predictPositionCm: mlParseNullableNum_(r.predict_position_cm),
@@ -1769,6 +1881,7 @@ function mlDashboard_(book, data) {
       postSubmittedAt: mlParseNullableNum_(r.post_submitted_at),
       postReceipt: r.post_receipt || null,
       postSource: r.post_source || null,
+      postAutoFilled: mlParseJsonSafe_(r.post_answers_json, {}).autoFilled || [],
       postCorrect: [mlParseNullableNum_(r.post_correct_q1), mlParseNullableNum_(r.post_correct_q2), mlParseNullableNum_(r.post_correct_q3), mlParseNullableNum_(r.post_correct_q4)],
       postRawScore: mlParseNullableNum_(r.post_raw_score),
       selfAssess: r.self_assess || null,
@@ -1826,9 +1939,13 @@ function mlDashboard_(book, data) {
       rosterCount: respRows.length,
       presentCount: s.present_count,
       confirmedCount: confirmedCount,
+      preInProgress: pending.pre,
+      postInProgress: pending.post,
       preDigitalCount: preDigitalCount,
+      preAutoCount: respRows.filter(function (r) { return /^digital_(timeout|archive)$/.test(r.pre_source); }).length,
       prePaperCount: prePaperCount,
       postDigitalCount: postDigitalCount,
+      postAutoCount: respRows.filter(function (r) { return /^digital_(timeout|archive)$/.test(r.post_source); }).length,
       postPaperCount: postPaperCount,
       groupsRegistered: groups.filter(function (g) { return g.memberIds.length > 0; }).length,
       groupsFinalized: groups.filter(function (g) { return g.uploadStatus === 'FINALIZED' || g.uploadStatus === 'PAPER_FALLBACK'; }).length,
@@ -1854,6 +1971,7 @@ function mlDashboard_(book, data) {
  */
 function mlProjection_(book, data) {
   var s = mlResolveTeacherSession_(book, data && data.sessionId);
+  mlFinishDueQuizzes_(book, s, false, false);
   var eff = mlEffectivePhase_(s);
   var respRows = mlReadTab_(book, mlRoundTabName_(s, 'Responses'));
   var grpRows = mlReadTab_(book, mlRoundTabName_(s, 'Groups')).map(mlHydrateGroup_);
@@ -2019,6 +2137,8 @@ function mlRecordPaperFallback_(book, data) {
   mlAudit_(book, s.session_id, 'teacher', 'RECORD_PAPER_FALLBACK', studentId + ':' + target, { verified: verified && hasCanonicalAnswers });
   SpreadsheetApp.flush();
 
+  mlMarkQuizChange_();
+  PropertiesService.getScriptProperties().deleteProperty(mlQuizKey_(s, target, studentId));
   return { recorded: true, studentId: studentId, target: target, source: target === 'pre' ? row.pre_source : row.post_source };
 }
 
@@ -2108,7 +2228,7 @@ function mlExportRound_(book, data) {
     'attendance_status', 'pre_source', 'pre_q1', 'pre_q2', 'pre_q3', 'pre_raw_score', 'pre_submitted_at', 'pre_receipt',
     'predict_position_cm', 'predict_reason',
     'post_source', 'post_q1', 'post_q2', 'post_q3', 'post_q4', 'post_raw_score', 'post_submitted_at', 'post_receipt',
-    'self_assess', 'next_step', 'interventions_count'
+    'self_assess', 'next_step', 'interventions_count', 'pre_auto_filled', 'post_auto_filled'
   ];
   var rawRows = dash.students.map(function (st) {
     return {
@@ -2126,6 +2246,7 @@ function mlExportRound_(book, data) {
       display_discrepancy: st.discrepancy ? JSON.stringify(st.discrepancy) : '',
       attendance_status: st.attendanceStatus,
       pre_source: st.preSource || '',
+      pre_auto_filled: st.preAutoFilled.join(' '),
       pre_q1: st.preCorrect[0] !== null ? st.preCorrect[0] : '',
       pre_q2: st.preCorrect[1] !== null ? st.preCorrect[1] : '',
       pre_q3: st.preCorrect[2] !== null ? st.preCorrect[2] : '',
@@ -2135,6 +2256,7 @@ function mlExportRound_(book, data) {
       predict_position_cm: st.predictPositionCm !== null ? st.predictPositionCm : '',
       predict_reason: st.predictReason || '',
       post_source: st.postSource || '',
+      post_auto_filled: st.postAutoFilled.join(' '),
       post_q1: st.postCorrect[0] !== null ? st.postCorrect[0] : '',
       post_q2: st.postCorrect[1] !== null ? st.postCorrect[1] : '',
       post_q3: st.postCorrect[2] !== null ? st.postCorrect[2] : '',

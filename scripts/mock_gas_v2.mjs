@@ -5,7 +5,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -25,6 +25,13 @@ class MockSheet {
     this.frozenRows = 0;
   }
   getName() { return this.name; }
+  getDataRange() {
+    return this.getRange(1, 1, Math.max(1, this.getLastRow()), Math.max(1, this.getLastColumn()));
+  }
+  appendRow(values) {
+    this.getRange(this.getLastRow() + 1, 1, 1, values.length).setValues([values]);
+    return this;
+  }
   setFrozenRows(n) { this.frozenRows = n; }
   getMaxRows() { return this.maxRows; }
   getMaxColumns() { return this.maxCols; }
@@ -280,6 +287,8 @@ export function createV2Harness(options = {}) {
     MC_SECRET_HASH: hash,
     PropertiesService: {
       getScriptProperties: () => ({
+        getProperties: () => Object.fromEntries(scriptProps),
+        deleteProperty: k => scriptProps.delete(k),
         getProperty: k => scriptProps.has(k) ? scriptProps.get(k) : null,
         setProperty: (k, v) => scriptProps.set(k, String(v))
       })
@@ -289,6 +298,7 @@ export function createV2Harness(options = {}) {
       DigestAlgorithm: { SHA_256: 'sha256' },
       Charset: { UTF_8: 'utf8' },
       computeDigest: (_alg, text) => Array.from(createHash('sha256').update(String(text)).digest(), b => b > 127 ? b - 256 : b),
+      computeHmacSha256Signature: (text, key) => Array.from(createHmac('sha256', key).update(text).digest(), b => b > 127 ? b - 256 : b),
       base64Decode: b64 => Array.from(Buffer.from(String(b64), 'base64'), b => b > 127 ? b - 256 : b),
       base64Encode: bytes => Buffer.from(bytes.map(b => (b + 256) % 256)).toString('base64'),
       newBlob: (bytes, mimeType, name) => ({ _isBlob: true, bytes, mimeType, name })

@@ -56,6 +56,7 @@ window.google = {
 const servedHtml = rawHtml.replace('<script>', bridgeShim + '\n<script>');
 
 let harness = createV2Harness();
+let lastRequestAt = Date.now();
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -68,9 +69,24 @@ function readBody(req) {
 
 const server = http.createServer(async (req, res) => {
   try {
+    if (req.method === 'GET' && req.url === '/favicon.ico') {
+      res.writeHead(204).end();
+      return;
+    }
     if (req.method === 'GET' && (req.url === '/' || req.url.startsWith('/?'))) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(servedHtml);
+      return;
+    }
+    const now = Date.now();
+    harness.advance(now - lastRequestAt);
+    lastRequestAt = now;
+    if (req.method === 'POST' && req.url === '/__test/advance') {
+      const { ms } = JSON.parse(await readBody(req));
+      if (!Number.isInteger(ms) || ms < 0) throw new Error('Invalid test clock advance');
+      harness.advance(ms);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, now: harness.now() }));
       return;
     }
     if (req.method === 'POST' && req.url === '/rpc/api') {

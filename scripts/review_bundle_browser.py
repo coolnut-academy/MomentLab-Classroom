@@ -4,6 +4,7 @@ Tests viewports 320, 390, 768 (tablet), and 1440 (desktop/projector), captures s
 """
 from pathlib import Path
 import json
+import re
 import subprocess
 import sys
 import urllib.request
@@ -43,6 +44,75 @@ def check_no_overflow(page, label):
     overflow = page.evaluate('document.documentElement.scrollWidth > window.innerWidth + 1')
     assert not overflow, f'Horizontal overflow detected at {label} ({page.viewport_size})'
 
+def check_quiz_clock(page):
+    timer = page.locator('.quiz-clock[role="timer"]')
+    expect(timer).to_be_visible()
+    expect(timer).to_have_text(re.compile(r'^(04:00|0[0-3]:[0-5][0-9])$'))
+    return timer
+
+def check_classroom_timeouts(browser, base_url, token):
+    """Use the imported roster for a fresh round, with two independent browser contexts."""
+    def teacher(action, **data):
+        result = post_json(base_url + 'rpc/api', {'action': action, 'teacherToken': token, 'data': data})
+        assert result['ok'], result
+        return result['data']
+
+    def expire(*pages):
+        post_json(base_url + '__test/advance', {'ms': 241000})
+        for page in pages:
+            timer = page.locator('#quizClock').element_handle()
+            assert page.locator('.student-quiz form:invalid').count() == 1
+            page.clock.fast_forward(241000)
+            expect(page.locator('.receipt')).to_contain_text('ส่งอัตโนมัติ')
+            assert timer.text_content() == '00:00'
+
+    session = teacher('v2_createSession', room='ม.4/1', purpose='TEST')['sessionId']
+    teacher('v2_setPhase', sessionId=session, phase='PRE_OPEN')
+    errors = []
+    first, second = [browser.new_page(viewport={'width': 390, 'height': 844}) for _ in range(2)]
+    for page in (first, second):
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.clock.install()
+        page.goto(base_url)
+        page.locator('[data-select-room="ม.4/1"].active-room').click()
+        page.locator('[data-open-menu="pre"]').click()
+        page.locator('#studentIdInput').fill('00101')
+        page.locator('#lookupBtn').click()
+        page.locator('#confirmIdBtn').click()
+        check_quiz_clock(page)
+        if page is first:
+            first.locator('input[name="PRE-1"]').first.check()
+            first.wait_for_function('Object.keys(preDraft.changes).length === 0')
+    expect(second.locator('input[name="PRE-1"]').first).to_be_checked()
+    assert first.evaluate('studentSnap.preQuiz.deadlineAt') == second.evaluate('studentSnap.preQuiz.deadlineAt')
+    second.locator('#predictPosCm').fill('0')
+    second.wait_for_function('Object.keys(preDraft.changes).length === 0')
+    expire(first, second)
+    receipt = first.evaluate('studentSnap.preReceipt')
+    assert receipt == second.evaluate('studentSnap.preReceipt')
+    assert receipt['source'] == 'digital_timeout' and receipt['autoFilled'] == ['PRE-2', 'PRE-3']
+    dash = teacher('v2_dashboard', sessionId=session)
+    assert dash['counts']['preDigitalCount'] == dash['counts']['preAutoCount'] == 1
+    assert dash['students'][0]['predictPositionCm'] == 0
+    second.close()
+
+    # The confirmation screen alone must not start or expire Postcheck.
+    teacher('v2_setPhase', sessionId=session, phase='POST_OPEN')
+    first.locator('[data-action="goRoom"]').click()
+    first.locator('[data-open-menu="post"].open').click()
+    confirm = first.locator('[data-action="confirmPostIdentity"]')
+    expect(confirm).to_be_visible()
+    assert first.evaluate('studentSnap.postQuiz') is None
+    post_json(base_url + '__test/advance', {'ms': 241000})
+    assert teacher('v2_dashboard', sessionId=session)['counts']['postDigitalCount'] == 0
+    confirm.click()
+    check_quiz_clock(first)
+    expire(first)
+    assert first.evaluate('studentSnap.postReceipt.autoFilled') == ['POST-1', 'POST-2', 'POST-3', 'POST-4']
+    assert teacher('v2_dashboard', sessionId=session)['counts']['postAutoCount'] == 1
+    first.close()
+    assert not errors, errors
+
 def main():
     img1 = ARTIFACTS / 'synthetic-page1.png'
     img2 = ARTIFACTS / 'synthetic-page2.png'
@@ -66,7 +136,8 @@ def main():
 
         results = []
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            use_chrome = sys.platform == 'win32' and not Path(p.chromium.executable_path).exists()
+            browser = p.chromium.launch(channel='chrome' if use_chrome else None)
 
             # ----------------------------------------------------------------
             # PART A: Full E2E Teacher + Student + Group + Peer + Post + Projector (1440 & 390)
@@ -101,12 +172,12 @@ def main():
             t_page.locator('#csSubmitBtn').wait_for()
             assert t_page.locator('#csPreviewDiagram svg').is_visible()
             assert 'Precheck + Predict รวม 4 นาที' in t_page.locator('#createSessionForm').inner_text()
-            assert 'Postcheck + Exit Ticket รวม 5 นาที' in t_page.locator('#createSessionForm').inner_text()
+            assert 'Postcheck + Exit Ticket รวม 4 นาที' in t_page.locator('#createSessionForm').inner_text()
             t_page.locator('#csSubmitBtn').click()
             t_page.locator('#activity1Control').wait_for()
-            assert t_page.evaluate('[dashboard.session.preDurationMs, dashboard.session.postDurationMs]') == [240000, 300000]
+            assert t_page.evaluate('[dashboard.session.preDurationMs, dashboard.session.postDurationMs]') == [240000, 240000]
             assert t_page.locator('.activity-tab').count() == 3, 'Expected 3 clean Activity tabs for Teacher'
-            assert t_page.locator('.teacher-timer-box, [data-clock], #teacherGuidelineStrip').count() == 0, 'Timers & 12-step strip must be removed'
+            assert t_page.locator('.teacher-timer-box, [data-clock], #teacherGuidelineStrip').count() == 0, 'No shared countdown on the teacher panel'
             t_page.wait_for_timeout(200)
             check_no_overflow(t_page, 'teacher-prep-1440')
 
@@ -139,7 +210,7 @@ def main():
             check_no_overflow(s_page, 'student-menus-390')
             s_page.screenshot(path=str(ARTIFACTS / 'v2-student-menus-390.png'), full_page=True)
 
-            # 3. Student checks in during PREP before the teacher starts the external clock.
+            # 3. Student checks in during PREP without starting the individual timer.
             s_page.locator('[data-open-menu="pre"]').click()
             s_page.locator('#studentIdInput').fill('00101')
             s_page.locator('#lookupBtn').click()
@@ -150,6 +221,7 @@ def main():
             s_page.locator('#confirmIdBtn').click()
             assert 'เช็กชื่อเรียบร้อยแล้ว' in s_page.locator('.stage').inner_text()
             assert 'รวม 4 นาที' in s_page.locator('.stage').inner_text()
+            assert s_page.locator('.quiz-clock').count() == 0
 
             t_page.locator('#activity1Control [data-jump-phase="PRE_OPEN"]').click()
             t_page.locator('#activity1Control [data-jump-phase="PRE_OPEN"].primary').wait_for()
@@ -160,7 +232,10 @@ def main():
             s_page.locator('[data-action="refresh"]').click()
             s_page.locator('#preQuizForm').wait_for()
             expect(s_page.locator('.quiz-sticky .pill')).to_have_text('4 ข้อ รวม 4 นาที')
-            assert s_page.locator('.timer, [data-clock]').count() == 0, 'Student Precheck must not show countdown timer'
+            timer = check_quiz_clock(s_page)
+            initial_time = timer.inner_text()
+            pre_attempt = s_page.evaluate('[studentSnap.preQuiz.attemptId, studentSnap.preQuiz.deadlineAt]')
+            assert all(pre_attempt)
             assert s_page.locator('.predict-svg-wrap svg').is_visible()
             # Ensure NO answer key text leaked into bundle HTML, student DOM, or student network snapshot!
             s_html = s_page.content()
@@ -180,12 +255,16 @@ def main():
             check_no_overflow(s_page, 'student-pre-quiz-390')
             s_page.screenshot(path=str(ARTIFACTS / 'v2-student-prequiz-390.png'), full_page=True)
 
-            # Cold reload (F5) mid-quiz: draft MUST survive!
+            # Cold reload (F5) mid-quiz: preserve the answers and original deadline.
+            expect(timer).not_to_have_text(initial_time)
+            assert timer.inner_text() < initial_time
             s_page.reload(wait_until='networkidle')
             s_page.locator('[data-select-room="ม.4/1"]').click()
             s_page.locator('[data-open-menu="pre"]').click()
             s_page.locator('#predictPosCm').wait_for()
             assert s_page.locator('#predictPosCm').input_value() == '70'
+            check_quiz_clock(s_page)
+            assert s_page.evaluate('[studentSnap.preQuiz.attemptId, studentSnap.preQuiz.deadlineAt]') == pre_attempt
 
             # Submit Precheck + Predict -> receipt + zero score reveal + return to menu!
             s_page.locator('#submitPreBtn').click()
@@ -250,7 +329,7 @@ def main():
             # Register & upload G02 via backend API so G01 has a real peer work to review!
             t_tok = t_page.evaluate('teacherToken')
             sess_id = t_page.evaluate('selectedSessionId')
-            c2 = post_json(base_url + 'rpc/api', {'action': 'v2_confirmIdentity', 'data': {'room': 'ม.4/1', 'studentId': '00104', 'deviceId': 'peer-g2-dev'}})['data']
+            c2 = post_json(base_url + 'rpc/api', {'action': 'v2_confirmIdentity', 'data': {'room': 'ม.4/1', 'studentId': '00104'}})['data']
             post_json(base_url + 'rpc/api', {'action': 'v2_registerGroup', 'data': {'sessionId': sess_id, 'studentId': '00104', 'claimToken': c2['claimToken'], 'groupId': 'G02', 'memberIds': ['00104', '00105']}})
 
             # Upload G02 pages via API
@@ -432,17 +511,18 @@ def main():
             s_page.locator('[data-open-menu="post"]').click()
             s_page.locator('[data-action="confirmPostIdentity"]').wait_for()
             s_page.locator('[data-action="confirmPostIdentity"]').click()
-            assert 'รวม 5 นาที' in s_page.locator('.stage').inner_text()
+            assert 'รวม 4 นาที' in s_page.locator('.stage').inner_text()
             assert s_page.evaluate('studentSnap.postQuiz') is None
             assert s_page.locator('#postQuizForm').count() == 0
+            assert s_page.locator('.quiz-clock').count() == 0
             t_page.locator('#activity3Control [data-jump-phase="POST_OPEN"]').click()
             t_page.locator('#activity3Control [data-jump-phase="POST_OPEN"].primary').wait_for()
-            assert 'นาทีที่ 53–58' in t_page.locator('.teaching-cue').inner_text()
+            assert 'นาทีที่ 53' in t_page.locator('.teaching-cue').inner_text()
             assert t_page.evaluate('dashboard.session.phaseDeadline') is None
             # Polling delivers the questions without a second login.
             s_page.locator('#postQuizForm').wait_for()
-            expect(s_page.locator('.quiz-sticky .pill')).to_have_text('6 ข้อ รวม 5 นาที')
-            assert s_page.locator('.timer, [data-clock]').count() == 0, 'Student Postcheck must not show countdown timer'
+            expect(s_page.locator('.quiz-sticky .pill')).to_have_text('6 ข้อ รวม 4 นาที')
+            check_quiz_clock(s_page)
             for qid in ['POST-1', 'POST-2', 'POST-3', 'POST-4']:
                 s_page.locator(f'input[name="{qid}"]').first.check()
             s_page.locator('input[name="EXIT-5"]').first.check()
@@ -517,6 +597,7 @@ def main():
             # ----------------------------------------------------------------
             d_ctx = browser.new_context(viewport={'width': 390, 'height': 844})
             d_page = d_ctx.new_page()
+            d_page.clock.install()
             d_errs = []
             d_page.on('pageerror', lambda e: d_errs.append(str(e)))
             d_page.goto(base_url, wait_until='networkidle')
@@ -588,11 +669,40 @@ def main():
             d_page.locator('#demoPrimaryMenus').wait_for()
             assert d_page.evaluate('localStorage.getItem("ml-v2-demo-sandbox-v1")') is None
 
+            # Advance the browser clock only. Partial Precheck and blank Postcheck
+            # both get receipts, with guessed answers excluded from learning scores.
+            d_page.locator('[data-demo-menu="pre"]').click()
+            d_page.locator('[data-demo-action="confirmDemoId"]').click()
+            check_quiz_clock(d_page)
+            d_page.locator('input[name="DEMO-PRE-1"][value="B"]').check()
+            d_page.locator('#demoPredictPos').fill('0')
+            d_page.clock.fast_forward(215000)
+            expect(d_page.locator('#demoQuizClock')).to_have_class(re.compile(r'\burgent\b'))
+            d_page.clock.fast_forward(26000)
+            d_page.locator('#demoSimSlider').wait_for()
+            pre = d_page.evaluate('demoState.pre')
+            assert pre['timedOut'] and pre['receipt'] and pre['predictPositionCm'] == '0'
+            assert pre['answers']['DEMO-PRE-1'] == 'B' and pre['predictReason'] == ''
+            assert pre['guessed'] == ['DEMO-PRE-2', 'DEMO-PRE-3']
+            assert d_page.evaluate('demoGradeSummary(demoState).preScore') is None
+            d_page.locator('[data-demo-nav="menu"]').click()
+            d_page.locator('[data-demo-menu="post"]').click()
+            assert d_page.locator('.quiz-clock').count() == 0
+            d_page.locator('[data-demo-action="confirmDemoPostId"]').click()
+            check_quiz_clock(d_page)
+            d_page.locator('[data-demo-nav="menu"]').click()
+            d_page.clock.fast_forward(241000)
+            post = d_page.evaluate('demoState.post')
+            assert post['timedOut'] and post['receipt'] and len(post['guessed']) == 4
+            assert post['nextStep'] == post['selfAssess'] == ''
+            assert d_page.evaluate('demoGradeSummary(demoState).postScore') is None
+
             # Assert ZERO database RPC calls were made during the ENTIRE demo session!
             assert len(rpc_calls_during_demo) == 0, f'Demo mode unexpectedly called backend RPC: {rpc_calls_during_demo}'
             assert not d_errs, d_errs
             d_ctx.close()
 
+            check_classroom_timeouts(browser, base_url, t_tok)
             browser.close()
             assert not errors, errors
 
@@ -603,6 +713,8 @@ def main():
                 'createRoundWithPredictPreview': 'PASS',
                 'studentLeadingZeroIdAndDisplayEdit': 'PASS',
                 'precheckAndPredictWithReloadDraftPersistence': 'PASS',
+                'individualCountdownAndDemoTimeout': 'PASS',
+                'classroomSharedDeadlineAndAutoSubmission': 'PASS',
                 'zeroKeyLeakInStudentDom': 'PASS',
                 'projectorSanitizedPredictAndSimulator': 'PASS',
                 'groupRegisterAndTwoPageImageUpload': 'PASS',

@@ -52,6 +52,8 @@ test('ID-01: valid 5-digit ID with leading zero; wrong/unknown/inactive/other-ro
 
   // Wrong PIN rejected
   assert.equal(h.api('v2_lookupStudent', { room: 'ม.4/1', studentId: '00001', joinPin: '9999', deviceId: 'dev-id-01' }).code, 'INVALID_PIN');
+  assert.equal(h.api('v2_confirmIdentity', { room: sess.room, studentId: '00001', joinPin: '9999' }).code, 'INVALID_PIN');
+  assert.equal(h.api('v2_confirmIdentity', { room: sess.room, studentId: '00001', joinPin: '4321', sessionId: 'stale' }).code, 'SESSION_CHANGED');
 
   // Invalid format / unknown / inactive / other-room student ID all rejected generically without leaking other students
   for (const badId of ['1', '0001', 'abcde', '99999', '00030', '40001']) {
@@ -110,7 +112,7 @@ test('ID-02: editable display name/no leaves master roster unchanged, records di
   assert.equal(badRoom.code, 'INVALID_ROOM');
 });
 
-test('ID-03: teacher-only endpoints, expired token, rate limit, claim device lock & teacher resetClaim', () => {
+test('ID-03: teacher access controls and revocation of ten simultaneous logins for one student', () => {
   const h = createV2Harness();
   setupClass(h, 'ม.4/1', 5, 101);
   const sess = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'ID-03 Test' });
@@ -127,22 +129,77 @@ test('ID-03: teacher-only endpoints, expired token, rate limit, claim device loc
   }
   assert.equal(h.api('login', { code: SYNTHETIC_TEACHER_CODE, deviceId: 'attacker-device-0001' }).code, 'TOO_MANY_ATTEMPTS');
 
-  // Claim device locking + teacher resetClaim
-  const firstClaim = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00101', deviceId: 'phone-A' });
-  // Second device without token rejected
-  assert.equal(h.api('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00101', deviceId: 'phone-B' }).code, 'CLAIM_TAKEN');
-  // Teacher resets claim
-  const reset = h.tOk('v2_resetClaim', { sessionId: sess.sessionId, studentId: '00101' });
-  assert.equal(reset.reset, true);
-  // Old claim token now invalid!
-  assert.equal(h.api('v2_studentSnapshot', { sessionId: sess.sessionId, studentId: '00101', claimToken: firstClaim.claimToken }).code, 'CLAIM_INVALID');
-  // New device can now claim
-  const secondClaim = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: '00101', deviceId: 'phone-B' });
-  assert.notEqual(secondClaim.claimToken, firstClaim.claimToken);
+  const sessionId = sess.sessionId, studentId = '00101';
+  const login = { room: sess.room, sessionId, studentId };
+  const claims = Array.from({ length: 10 }, (_, i) =>
+    h.ok('v2_confirmIdentity', { ...login, deviceId: 'phone-' + i }).claimToken);
+  assert.equal(new Set(claims).size, 10);
+  for (const claimToken of claims) {
+    const snap = h.ok('v2_studentSnapshot', { sessionId, studentId, claimToken });
+    assert.equal(snap.student.studentId, studentId);
+  }
+  assert.equal(h.tOk('v2_dashboard', { sessionId }).counts.confirmedCount, 1);
+  assert.equal(h.api('v2_studentSnapshot', { sessionId, studentId: '00102', claimToken: claims[0] }).code, 'CLAIM_INVALID');
+  const forged = claims[0].slice(0, -1) + (claims[0].endsWith('0') ? '1' : '0');
+  assert.equal(h.api('v2_studentSnapshot', { sessionId, studentId, claimToken: forged }).code, 'CLAIM_INVALID');
+  assert.equal(h.tOk('v2_resetClaim', { sessionId, studentId }).reset, true);
+  const current = h.ok('v2_confirmIdentity', login);
+  assert.ok(!claims.includes(current.claimToken));
+  for (const claimToken of claims) {
+    assert.equal(h.api('v2_studentSnapshot', { sessionId, studentId, claimToken }).code, 'CLAIM_INVALID');
+  }
 
-  // Teacher token expires after 6h
-  h.advance(21600001);
+  // Another login must not prolong an older token's lifetime.
+  h.advance(60000);
+  const renewed = h.ok('v2_confirmIdentity', login);
+  h.advance(21600000 - 60000);
+  assert.equal(h.api('v2_studentSnapshot', { sessionId, studentId, claimToken: current.claimToken }).code, 'CLAIM_EXPIRED');
+  assert.ok(h.api('v2_studentSnapshot', { sessionId, studentId, claimToken: renewed.claimToken }).ok);
   assert.equal(h.api('v2_listSessions', {}, h.getTeacherToken()).code, 'TEACHER_EXPIRED');
+});
+
+test('ID-04: 30 and 39 check-ins need no device ID, no global write lock and one response read per confirmation', () => {
+  for (const [room, size] of [['ม.4/1', 30], ['ม.4/4', 39]]) {
+    const h = createV2Harness();
+    const roster = setupClass(h, room, size);
+    const { sessionId } = h.tOk('v2_createSession', { room, purpose: 'TEST' });
+    h.setForceBusy(true);
+    const logins = roster.map(st => h.ok('v2_lookupStudent', { room, studentId: st.student_id }));
+    h.book.resetStats();
+    for (const { studentId } of logins) {
+      const result = h.ok('v2_confirmIdentity', { room, studentId, sessionId, menu: 'pre' });
+      assert.equal(result.snapshot.student.studentId, studentId);
+      assert.equal(result.snapshot.preQuiz, null);
+    }
+    assert.equal(h.book.stats.tabReads.R001_Responses, size);
+    assert.equal(h.book.stats.tabWrites.R001_Responses, size);
+    h.setForceBusy(false);
+    assert.equal(h.tOk('v2_dashboard', { sessionId }).counts.confirmedCount, size);
+    assert.equal(h.ctx.mlReadTab_(h.book, 'ML_Audit').filter(e => e.action === 'CONFIRM_IDENTITY').length, size);
+  }
+});
+
+test('ID-05: concurrent re-entry cannot overwrite a newly saved receipt, and row hints survive sorting', () => {
+  const h = createV2Harness();
+  setupClass(h, 'ม.4/1', 3);
+  const { room, sessionId } = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST' });
+  const studentId = '00101';
+  const sheet = h.book.getSheetByName('R001_Responses');
+  const col = name => sheet.grid[0].indexOf(name);
+  const original = h.ctx.mlPatchStudentFields_;
+  h.ctx.mlPatchStudentFields_ = (auth, fields) => {
+    // Simulate another request completing after this check-in read the row.
+    sheet.grid[1][col('pre_receipt')] = 'PRE-OTHER-CLIENT';
+    sheet.grid[1][col('attempt_status')] = 'PRE_SUBMITTED';
+    original(auth, fields);
+  };
+  const { claimToken } = h.ok('v2_confirmIdentity', { room, studentId });
+  assert.equal(sheet.grid[1][col('pre_receipt')], 'PRE-OTHER-CLIENT');
+  assert.equal(sheet.grid[1][col('attempt_status')], 'PRE_SUBMITTED');
+  [sheet.grid[1], sheet.grid[2]] = [sheet.grid[2], sheet.grid[1]];
+  const auth = h.ctx.mlRequireStudentClaim_(h.book, { sessionId, studentId, claimToken }, true, true);
+  assert.equal(auth.row.student_id, studentId);
+  assert.equal(auth.row._row, 3);
 });
 
 // ============================================================================
@@ -979,7 +1036,7 @@ test('Room ม.4/2 (test-on-product): 30 mock students, room normalization 4/2, 
   assert.equal(snap.preQuiz.items.length, 3);
   const proj = h.tOk('v2_projection', { sessionId: s.sessionId });
   assert.equal(proj.session.preDurationMs, 240000);
-  assert.equal(proj.session.postDurationMs, 300000);
+  assert.equal(proj.session.postDurationMs, 240000);
 });
 
 test('GRP-EDIT: student delete/reopen/repost during GROUP_UPLOAD + teacher single-group unlock during PEER_REVIEW + strict lock after GROUP_DISCUSS', () => {
@@ -1202,7 +1259,7 @@ test('GRP-EDIT: student delete/reopen/repost during GROUP_UPLOAD + teacher singl
   assert.equal(h.tApi('v2_teacherDeleteGroupPage', { sessionId: s.sessionId, groupId: 'G01', page: 1 }).code, 'SESSION_ARCHIVED');
 });
 
-test('SCRIPT-60MIN: external clock, manual transitions, early check-in and no premature quiz access', () => {
+test('SCRIPT-60MIN: personal quiz clocks, manual transitions, early check-in and no premature quiz access', () => {
   const h = createV2Harness();
   const roster = setupClass(h, 'ม.4/1', 6, 96101);
   const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'TEST', label: 'External clock' });
@@ -1228,7 +1285,8 @@ test('SCRIPT-60MIN: external clock, manual transitions, early check-in and no pr
   assert.equal(snapshot().session.preDurationMs, 240000);
   h.advance(240001);
   checkPhase(snapshot().session, 'PRE_OPEN');
-  assert.equal(snapshot().preQuiz.items.length, 3);
+  assert.equal(snapshot().preQuiz, null);
+  assert.equal(snapshot().preReceipt.source, 'digital_timeout');
   close('PRE_CLOSED');
   open('DEMO');
   open('GROUP_REGISTER');
@@ -1247,8 +1305,8 @@ test('SCRIPT-60MIN: external clock, manual transitions, early check-in and no pr
   };
   assert.equal(h.api('v2_submitPost', { ...student, ...post }).code, 'NOT_OPEN');
   open('POST_OPEN');
-  assert.equal(snapshot().session.postDurationMs, 300000);
-  h.advance(300001);
+  assert.equal(snapshot().session.postDurationMs, 240000);
+  h.advance(239999);
   checkPhase(h.tOk('v2_projection', { sessionId }).session, 'POST_OPEN');
   assert.equal(snapshot().postQuiz.items.length, 4);
   const receipt = h.ok('v2_submitPost', { ...student, ...post }).receipt;
@@ -1262,7 +1320,7 @@ test('Explicit timer API compatibility: 4-min Pre + 18/2/4/5-min activities, pre
   const roster = setupClass(h, 'ม.4/1', 12, 96101);
   const s = h.tOk('v2_createSession', { room: 'ม.4/1', purpose: 'REAL', label: '60-Min Script Alignment', groupCount: 4 });
   assert.equal(s.preDurationMs, 240000);
-  assert.equal(s.postDurationMs, 300000);
+  assert.equal(s.postDurationMs, 240000);
 
   // 1. Student checks in during PREP.
   const c1 = h.ok('v2_confirmIdentity', { room: 'ม.4/1', studentId: roster[0].student_id, deviceId: 'scr-dev-01' });

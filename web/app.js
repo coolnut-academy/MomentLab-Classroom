@@ -17,7 +17,7 @@ let selectedRoom = 'ม.4/1';
 let targetMenu = 'pre'; // pre | group | post
 let roomsData = null;
 let online = false;
-let deviceId = '';
+
 let teacherToken = '';
 
 // Student state
@@ -87,13 +87,10 @@ mlApplyTheme(currentTheme);
 
 try {
   teacherToken = sessionStorage.getItem('ml-v2-teacher-token') || '';
-  deviceId = localStorage.getItem('ml-v2-device') || uuid();
-  localStorage.setItem('ml-v2-device', deviceId);
+  localStorage.removeItem('ml-v2-device');
   const savedRoom = mlStoreGet('ml-v2-room');
   if (ML_CLASSROOMS_UI.some(c => c.classroom === savedRoom)) selectedRoom = savedRoom;
-} catch {
-  deviceId = uuid();
-}
+} catch {}
 
 function resetGroupUi() {
   groupUi = {
@@ -392,7 +389,9 @@ async function rpcRetryBusy(action, data = {}, endpoint = 'api', maxRetries = 2)
       return await rpc(action, data, endpoint);
     } catch (err) {
       lastErr = err;
-      if (err?.code === 'BUSY' && attempt < maxRetries) {
+      const transient = ['TIMEOUT', 'GAS_POST_UNAVAILABLE', 'SERVICE_UNAVAILABLE'].includes(err?.code);
+      const safeToRetry = ['v2_lookupStudent', 'v2_confirmIdentity', 'v2_submitPre', 'v2_submitPost'].includes(action);
+      if ((err?.code === 'BUSY' || (transient && safeToRetry)) && attempt < maxRetries) {
         await new Promise(r => setTimeout(r, 750 + attempt * 500 + Math.floor(Math.random() * 450)));
         continue;
       }
@@ -409,38 +408,238 @@ function activeSessionForRoom(roomName) {
 
 function loadClaimForSession(sessionId) {
   if (!sessionId) return null;
-  return mlStoreGet(mlClaimKey(sessionId), null);
+  if (studentClaim?.sessionId === sessionId) return studentClaim;
+  try { return JSON.parse(sessionStorage.getItem(mlClaimKey(sessionId))); } catch { return null; }
 }
 
 function saveClaimForSession(claimObj) {
-  if (!claimObj?.sessionId) return;
   studentClaim = claimObj;
-  mlStoreSet(mlClaimKey(claimObj.sessionId), claimObj);
+  // A refresh keeps this tab's login. Other tabs/devices can sign in independently.
+  try { sessionStorage.setItem(mlClaimKey(claimObj.sessionId), JSON.stringify(claimObj)); } catch {}
+  mlStoreDel(mlClaimKey(claimObj.sessionId));
+}
+
+function clearStudentLogin() {
+  if (studentClaim) {
+    try { sessionStorage.removeItem(mlClaimKey(studentClaim.sessionId)); } catch {}
+  }
+  studentClaim = studentSnap = null;
+  postIdentityConfirmedFor = '';
+  resetGroupUi();
+}
+
+function blankQuizDraft(kind) {
+  return kind === 'pre'
+    ? { answers: {}, predictPositionCm: '', predictReason: '', pending: null }
+    : { answers: {}, selfAssess: '', nextStep: '', pending: null };
 }
 
 function loadDrafts() {
-  if (!studentClaim) return;
-  preDraft = mlStoreGet(mlDraftKey(studentClaim.sessionId, studentClaim.studentId, 'pre'), {
-    answers: {}, predictPositionCm: '', predictReason: '', pending: null
-  });
-  postDraft = mlStoreGet(mlDraftKey(studentClaim.sessionId, studentClaim.studentId, 'post'), {
-    answers: {}, selfAssess: '', nextStep: '', pending: null
-  });
+  const { sessionId, studentId } = studentClaim;
+  preDraft = mlStoreGet(mlDraftKey(sessionId, studentId, 'pre'), blankQuizDraft('pre'));
+  postDraft = mlStoreGet(mlDraftKey(sessionId, studentId, 'post'), blankQuizDraft('post'));
 }
 
-function savePreDraft() {
-  if (!studentClaim) return;
-  mlStoreSet(mlDraftKey(studentClaim.sessionId, studentClaim.studentId, 'pre'), preDraft);
+function quizDraft(kind) {
+  return kind === 'pre' ? preDraft : postDraft;
 }
 
-function savePostDraft() {
-  if (!studentClaim) return;
-  mlStoreSet(mlDraftKey(studentClaim.sessionId, studentClaim.studentId, 'post'), postDraft);
+function quizCredentials(claim) {
+  const { sessionId, studentId, claimToken } = claim;
+  return { sessionId, studentId, claimToken };
+}
+
+function persistDraft(kind, draft) {
+  mlStoreSet(mlDraftKey(studentClaim.sessionId, studentClaim.studentId, kind), draft);
+}
+
+function setQuizReceipt(kind, receipt) {
+  studentSnap[kind + 'Receipt'] = receipt;
+  studentSnap[kind + 'Quiz'] = null;
+  studentSnap[kind + 'InProgress'] = false;
+  mlStoreDel(mlDraftKey(studentClaim.sessionId, studentClaim.studentId, kind));
+  if (kind === 'pre') preDraft = blankQuizDraft(kind);
+  else postDraft = blankQuizDraft(kind);
+}
+
+const saveTimers = new WeakMap();
+const savingDrafts = new WeakSet();
+
+function queueDraftSave(kind, draft, delay) {
+  clearTimeout(saveTimers.get(draft));
+  saveTimers.set(draft, setTimeout(() => flushDraft(kind, draft), delay));
+}
+
+async function flushDraft(kind, draft) {
+  if (!studentClaim || draft !== quizDraft(kind) || savingDrafts.has(draft) || !draft.attemptId ||
+      !Object.keys(draft.changes || {}).length || Date.now() >= draft.endsLocally) return;
+  const claim = studentClaim;
+  const patch = { ...draft.changes };
+  savingDrafts.add(draft);
+  let delay = 0;
+  try {
+    const result = await rpc('v2_saveQuizDraft', {
+      ...quizCredentials(claim), kind, attemptId: draft.attemptId, patch
+    }, 'api', { silent: true });
+    if (claim !== studentClaim || draft !== quizDraft(kind)) return;
+    if (result.receipt) {
+      setQuizReceipt(kind, result);
+      if (view === kind) render();
+      return;
+    }
+    for (const key of Object.keys(patch)) {
+      if (draft.changes[key] === patch[key]) delete draft.changes[key];
+    }
+    persistDraft(kind, draft);
+  } catch (err) {
+    if (['NOT_OPEN', 'CLAIM_INVALID', 'CLAIM_EXPIRED', 'SESSION_CHANGED', 'DEADLINE_PASSED'].includes(err.code)) {
+      if (claim === studentClaim && view === kind) refresh(false);
+      return;
+    }
+    delay = 1800 + Math.random() * 1500;
+  } finally {
+    savingDrafts.delete(draft);
+  }
+  if (claim === studentClaim && draft === quizDraft(kind) && Object.keys(draft.changes).length) {
+    queueDraftSave(kind, draft, delay);
+  }
+}
+
+function editQuizDraft(kind, field, value) {
+  const d = quizDraft(kind);
+  if (d.pending || Date.now() >= d.endsLocally) return;
+  if (/^(PRE|POST)-/.test(field)) d.answers[field] = value;
+  else d[field] = value;
+  d.changes ||= {};
+  d.changes[field] = value;
+  persistDraft(kind, d);
+  const remaining = d.endsLocally - Date.now();
+  queueDraftSave(kind, d, remaining < 6000 ? 0 : /Reason|nextStep/.test(field) ? 650 : 180);
+}
+
+function applyStudentSnapshot(snap) {
+  const previous = studentSnap;
+  studentSnap = snap;
+  const room = roomsData?.rooms.find(r => r.classroom === snap.session.room);
+  if (room && !snap.session.isArchived) {
+    room.activeSession = snap.session;
+    roomsData.activeSession = snap.session;
+  }
+  for (const kind of ['pre', 'post']) {
+    const receipt = snap[kind + 'Receipt'];
+    if (receipt) {
+      setQuizReceipt(kind, receipt);
+      continue;
+    }
+    const quiz = snap[kind + 'Quiz'];
+    if (!quiz?.attemptId) continue;
+    const d = quizDraft(kind);
+    const same = d.attemptId === quiz.attemptId;
+    const endsLocally = Date.now() + (quiz.deadlineAt - snap.session.serverNow);
+    // A poll may predate a keystroke or save. Keep the open form and its
+    // values together. On re-entry, load the shared draft from the server.
+    if (same && previous?.[kind + 'Quiz']?.attemptId === quiz.attemptId) {
+      d.endsLocally = endsLocally;
+      continue;
+    }
+    const changes = same ? d.changes || {} : {};
+    const pending = same ? d.pending : null;
+    // Keep unsent edits on this tab, and restore the server draft on a new device.
+    Object.assign(d, blankQuizDraft(kind), quiz.draft, {
+      attemptId: quiz.attemptId, changes, pending, endsLocally
+    });
+    d.answers = { ...d.answers };
+    for (const [field, value] of Object.entries(changes)) {
+      if (/^(PRE|POST)-/.test(field)) d.answers[field] = value;
+      else d[field] = value;
+    }
+    persistDraft(kind, d);
+    if (Object.keys(changes).length) queueDraftSave(kind, d, 0);
+  }
+  syncGroupPreviewCache(snap.group?.myGroup);
+}
+
+let quizTimer = null;
+
+function updateQuizClock() {
+  clearTimeout(quizTimer);
+  const clock = $('#quizClock');
+  if (!clock || !['pre', 'post'].includes(view)) return;
+  const d = quizDraft(view);
+  if (!Number.isFinite(d.endsLocally)) return;
+  const remaining = d.endsLocally - Date.now();
+  clock.textContent = mlQuizClock(remaining);
+  clock.classList.toggle('urgent', remaining <= 30000);
+  if (remaining > 0) {
+    quizTimer = setTimeout(updateQuizClock, Math.min(1000, remaining % 1000 || 1000));
+    return;
+  }
+  // Never ask the browser to validate required fields at timeout. The server
+  // closes all due attempts, preserving the last patches received before zero.
+  const form = $('#' + view + 'QuizForm');
+  if (form) for (const input of form.elements) input.disabled = true;
+  const notice = $('#quizSaveNotice');
+  if (notice) notice.textContent = 'หมดเวลาแล้ว กำลังตรวจสอบการส่งอัตโนมัติ หากเน็ตหลุด ระบบจะลองใหม่เมื่อเชื่อมต่อได้';
+  if (!submitting) refresh(false);
+  quizTimer = setTimeout(updateQuizClock, 2500 + Math.random() * 1200);
+}
+
+function quizTimerHtml(quiz) {
+  return quiz.attemptId ? '<span id="quizClock" class="quiz-clock" role="timer" aria-label="เวลาที่เหลือ"></span>' : '';
+}
+
+function autoSubmissionNote(source, fields) {
+  if (!['digital_timeout', 'digital_archive'].includes(source)) return '';
+  const label = source === 'digital_timeout' ? 'หมดเวลา' : 'ปิดรอบ';
+  return '<div class="muted">' + label + ' · ส่งอัตโนมัติ' +
+    (fields?.length ? ' · สุ่มข้อ ' + fields.map(id => esc(id.split('-').pop())).join(', ') + ' (ไม่คิดคะแนน)' : '') + '</div>';
+}
+
+async function submitQuiz(kind) {
+  const d = quizDraft(kind);
+  if (submitting || Date.now() >= d.endsLocally) return;
+  if (!d.pending) {
+    const pre = kind === 'pre';
+    const complete = studentSnap[kind + 'Quiz'].items.every(q => d.answers[q.questionId]);
+    if (!complete || (pre ? d.predictPositionCm === '' || d.predictPositionCm == null || !String(d.predictReason || '').trim() : !d.selfAssess || !String(d.nextStep || '').trim())) {
+      notify(ML_ERRORS.INVALID_ANSWERS, true);
+      return;
+    }
+    d.pending = {
+      submissionKey: uuid(), attemptId: d.attemptId, answers: { ...d.answers },
+      ...(pre ? { predictPositionCm: Number(d.predictPositionCm), predictReason: String(d.predictReason || '').trim() }
+        : { selfAssess: d.selfAssess, nextStep: String(d.nextStep || '').trim() })
+    };
+    persistDraft(kind, d);
+  }
+  const claim = studentClaim;
+  submitting = true;
+  render();
+  try {
+    const result = await rpcRetryBusy(kind === 'pre' ? 'v2_submitPre' : 'v2_submitPost', {
+      ...quizCredentials(claim), ...d.pending
+    });
+    if (!result.accepted || !result.receipt) throw makeErr('STORAGE_UNCONFIRMED');
+    if (studentClaim !== claim || d !== quizDraft(kind)) return;
+    setQuizReceipt(kind, result);
+    notify('เซิร์ฟเวอร์ยืนยันการบันทึกคำตอบแล้ว');
+  } catch (err) {
+    if (studentClaim !== claim || d !== quizDraft(kind)) return;
+    if (['SUBMISSION_CONFLICT', 'NOT_OPEN', 'DEADLINE_PASSED'].includes(err.code)) {
+      await refresh(true);
+    } else {
+      notify(err.message, true);
+    }
+  } finally {
+    submitting = false;
+    if (studentClaim === claim && view === kind) render();
+    schedulePoll();
+  }
 }
 
 function effectiveStudentPhase(sess) {
   if (!sess) return null;
-  // Only the teacher changes phase. Planned durations are informational.
+  // Individual deadlines never move the whole room to another phase.
   return sess.phase;
 }
 
@@ -543,12 +742,12 @@ function renderRoomMenuView() {
   const postDone = Boolean(hasSnap && studentSnap.postReceipt);
 
   const prePrep = Boolean(active && phase === 'PREP');
-  const preOpen = Boolean(active && phase === 'PRE_OPEN');
+  const preOpen = phase === 'PRE_OPEN' || Boolean(hasSnap && studentSnap.preInProgress);
   const preAccessible = preOpen || preDone || prePrep;
   const groupPhases = ['GROUP_REGISTER', 'GROUP_UPLOAD', 'PEER_REVIEW', 'GROUP_DISCUSS'];
   const groupOpen = Boolean(active && groupPhases.includes(phase));
   const groupViewable = Boolean(active && ['B_PRACTICE', 'POST_OPEN', 'POST_CLOSED', 'ARCHIVED'].includes(phase) && hasSnap && studentSnap.group?.myGroup);
-  const postOpen = Boolean(active && phase === 'POST_OPEN');
+  const postOpen = phase === 'POST_OPEN' || Boolean(hasSnap && studentSnap.postInProgress);
   const postPrep = Boolean(active && phase === 'B_PRACTICE');
   const postAccessible = postOpen || postPrep || postDone;
 
@@ -720,7 +919,7 @@ function renderQuizWaiting(st, isPost) {
     <section class="stage">
       <div class="ready-orbit">${icon('check')}</div>
       <h1>${isPost ? 'ยืนยันข้อมูลเรียบร้อยแล้ว' : 'เช็กชื่อเรียบร้อยแล้ว'} · รอครูเปิดกิจกรรม</h1>
-      <p><strong>${name} รวม ${time}</strong><br>เปิดหน้านี้ค้างไว้ คำถามจะแสดงเมื่อครูเปิดรับคำตอบ</p>
+      <p><strong>${name} รวม ${time}</strong><br>เวลาเริ่มเมื่อเปิดโจทย์ หน้านี้ยังไม่จับเวลา</p>
       <div class="student-tag">${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · รหัส ${esc(st.studentId)}</div>
       <div class="btn-row" style="justify-content:center">
         <button class="button primary" data-action="refresh">${icon('refresh')} อัปเดตสถานะตอนนี้</button>
@@ -748,6 +947,7 @@ function renderPreView() {
           <strong>หลักฐานยืนยันจากเซิร์ฟเวอร์</strong><br>
           รหัสอ้างอิง: ${esc(studentSnap.preReceipt.receipt)}<br>
           เวลาบันทึก: ${mlFormatTime(studentSnap.preReceipt.submittedAtServer)}
+          ${autoSubmissionNote(studentSnap.preReceipt.source, studentSnap.preReceipt.autoFilled)}
         </div>
         <div class="btn-row" style="justify-content:center">
           <button class="button primary" data-action="goRoom">${icon('back')} กลับหน้าเมนู 3 กิจกรรม</button>
@@ -757,9 +957,9 @@ function renderPreView() {
     `;
   }
 
-  if (phase === 'PREP') return renderQuizWaiting(st, false);
+  if (phase === 'PREP' && !studentSnap.preQuiz) return renderQuizWaiting(st, false);
 
-  if (phase !== 'PRE_OPEN' && !preDraft.pending) {
+  if (!studentSnap.preQuiz && phase !== 'PRE_OPEN' && !preDraft.pending) {
     return `
       <section class="stage">
         <div class="ready-orbit">${icon('clock')}</div>
@@ -776,7 +976,7 @@ function renderPreView() {
   const quiz = studentSnap.preQuiz;
   if (!quiz) return '<div class="loading"><span class="spinner"></span><p>กำลังเตรียมชุดคำถาม...</p></div>';
   const answeredCount = ['PRE-1', 'PRE-2', 'PRE-3'].filter(id => preDraft.answers?.[id]).length;
-  const lockedInputs = Boolean(preDraft.pending || phase !== 'PRE_OPEN');
+  const lockedInputs = Boolean(preDraft.pending);
 
   return `
     <div class="student-quiz">
@@ -789,12 +989,14 @@ function renderPreView() {
           <p>${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · <span id="preProgress">Precheck ${answeredCount}/3 ข้อ</span></p>
         </div>
         <div style="text-align:right">
+          ${quizTimerHtml(quiz)}
           <span class="pill open">4 ข้อ รวม ${mlLessonTime('PRE_OPEN')}</span>
         </div>
       </div>
 
       ${preDraft.pending ? `<div class="unknown">ส่งคำตอบแล้วแต่ยังไม่ได้รับการยืนยันจากเซิร์ฟเวอร์ สามารถกดปุ่มด้านล่างเพื่อตรวจสอบการส่งซ้ำด้วยรหัสอ้างอิงเดิมได้โดยไม่บันทึกซ้ำ</div>` : ''}
 
+      <p id="quizSaveNotice" class="muted" role="status">ครบ 4 นาที ระบบจะส่งให้อัตโนมัติและสุ่มเฉพาะข้อตัวเลือกหรือตำแหน่งที่เว้นไว้ ข้อที่สุ่มจะไม่คิดคะแนน</p>
       <form id="preQuizForm">
         <div class="section-divider"><span>ส่วนที่ 1 · Precheck ตรวจสอบความรู้เดิม (ข้อ 1–3)</span><span>เลือกคำตอบที่ตรงกับความคิดของตนเอง</span></div>
         ${quiz.items.map((q, i) => `
@@ -1237,6 +1439,7 @@ function renderPostView() {
           <strong>หลักฐานยืนยันจากเซิร์ฟเวอร์</strong><br>
           รหัสอ้างอิง: ${esc(studentSnap.postReceipt.receipt)}<br>
           เวลาบันทึก: ${mlFormatTime(studentSnap.postReceipt.submittedAtServer)}
+          ${autoSubmissionNote(studentSnap.postReceipt.source, studentSnap.postReceipt.autoFilled)}
         </div>
         <div class="btn-row" style="justify-content:center">
           <button class="button primary" data-action="goRoom">${icon('back')} กลับหน้าเมนู 3 กิจกรรม</button>
@@ -1267,9 +1470,9 @@ function renderPostView() {
     `;
   }
 
-  if (phase === 'B_PRACTICE') return renderQuizWaiting(st, true);
+  if (phase === 'B_PRACTICE' && !studentSnap.postQuiz) return renderQuizWaiting(st, true);
 
-  if (phase !== 'POST_OPEN' && !postDraft.pending) {
+  if (!studentSnap.postQuiz && phase !== 'POST_OPEN' && !postDraft.pending) {
     return `
       <section class="stage">
         <div class="ready-orbit">${icon('clock')}</div>
@@ -1285,7 +1488,7 @@ function renderPostView() {
 
   const quiz = studentSnap.postQuiz;
   if (!quiz) return '<div class="loading"><span class="spinner"></span><p>กำลังเตรียมแบบทดสอบหลังเรียน...</p></div>';
-  const locked = Boolean(postDraft.pending || phase !== 'POST_OPEN');
+  const locked = Boolean(postDraft.pending);
   const ansCount = ['POST-1', 'POST-2', 'POST-3', 'POST-4'].filter(id => postDraft.answers?.[id]).length;
 
   return `
@@ -1299,12 +1502,14 @@ function renderPostView() {
           <p>${esc(st.displayFirst)} ${esc(st.displayLast)} · เลขที่ ${st.displayNo} · <span id="postProgress">ตอบแล้ว ${ansCount}/4 ข้อ</span></p>
         </div>
         <div style="text-align:right">
+          ${quizTimerHtml(quiz)}
           <span class="pill open">6 ข้อ รวม ${mlLessonTime('POST_OPEN')}</span>
         </div>
       </div>
 
       ${postDraft.pending ? `<div class="unknown">ส่งแล้วแต่ยังไม่ได้รับการยืนยัน กดส่งซ้ำด้วยคำตอบเดิมได้โดยไม่บันทึกซ้ำ</div>` : ''}
 
+      <p id="quizSaveNotice" class="muted" role="status">ครบ 4 นาที ระบบจะส่งให้อัตโนมัติและสุ่มเฉพาะข้อตัวเลือก 1–4 ที่เว้นไว้ ข้อที่สุ่มจะไม่คิดคะแนน</p>
       <form id="postQuizForm">
         <div class="section-divider"><span>ส่วนที่ 1 · Postcheck ตรวจสอบความเข้าใจ (4 ข้อสั้น)</span><span>ตอบด้วยตนเอง</span></div>
         ${quiz.items.map((q, i) => `
@@ -1387,12 +1592,14 @@ function renderTeacherView() {
   const isArch = s ? (s.isArchived || !allSess.find(x => x.sessionId === s.sessionId)?.isActive) : false;
   const pMeta = s ? (ML_PHASE_META[s.phase] || {}) : null;
   const activeActivityTab = (s && !isArch) ? (pMeta.tab || 'overview') : '';
+  const preActive = dashboard?.counts?.preInProgress || 0;
+  const postActive = dashboard?.counts?.postInProgress || 0;
 
   const headerControls = `
     <div class="page-heading">
       <div>
         <h1>ศูนย์ควบคุมครู · Moment Lab Classroom</h1>
-        <p>ครูจับเวลาด้วยนาฬิกาแยก เปิด–ปิดรับเอง และกดรีเฟรชเพื่อดูยอดล่าสุด</p>
+        <p>แบบทดสอบจับเวลา 4 นาทีแยกรายคน ครูเปิด–ปิดรับผู้เริ่มใหม่และกดรีเฟรชเพื่อดูยอดล่าสุด</p>
       </div>
       <div class="actions">
         ${dashboard ? `<button class="button primary" data-action="refresh">${icon('refresh')} รีเฟรชข้อมูลล่าสุด</button>` : ''}
@@ -1418,6 +1625,12 @@ function renderTeacherView() {
         </div>
       ` : ''}
     </div>
+
+    ${!isArch && (preActive || postActive) ? `
+      <div class="inline-notice" role="status">
+        <strong>ยังทำอยู่ ${[preActive && 'Precheck ' + preActive + ' คน', postActive && 'Postcheck ' + postActive + ' คน'].filter(Boolean).join(' · ')}</strong>
+        ปิดรับแล้วผู้ที่เริ่มทำยังมีเวลาจนครบ 4 นาที รีเฟรชยอดก่อนฉายเฉลยหรือเก็บรอบ
+      </div>` : ''}
 
     <nav class="activity-tab-bar" aria-label="แถบกิจกรรมของครู">
       <div class="activity-tabs-main">
@@ -1505,7 +1718,7 @@ function renderTeacherOverviewTab(isArch = false) {
 
     <div class="metrics" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">
       <article class="metric"><div class="metric-top">ยืนยันตัวตนแล้ว<span class="metric-icon">${icon('users')}</span></div><div class="metric-number">${c.confirmedCount}<span>/ ${c.rosterCount}</span></div><p class="metric-note">มาเรียนจริงที่ครูยืนยัน: ${c.presentCount ?? '—'}</p></article>
-      <article class="metric"><div class="metric-top">ส่ง Precheck + ข้อ 4<span class="metric-icon">${icon('check')}</span></div><div class="metric-number">${c.preDigitalCount}<span>+ ${c.prePaperCount} กระดาษ</span></div><p class="metric-note">ยังไม่ส่ง: ${Math.max(0, c.rosterCount - totalPreDone)} คน</p></article>
+      <article class="metric"><div class="metric-top">ส่ง Precheck + ข้อ 4<span class="metric-icon">${icon('check')}</span></div><div class="metric-number">${c.preDigitalCount}<span>+ ${c.prePaperCount} กระดาษ</span></div><p class="metric-note">ส่งอัตโนมัติ ${c.preAutoCount || 0} คน · ยังไม่ส่ง ${Math.max(0, c.rosterCount - totalPreDone)} คน</p></article>
       <article class="metric"><div class="metric-top">คำตอบคาดการณ์ข้อ 4<span class="metric-icon">${icon('book')}</span></div><div class="metric-number">${d.predictHistogram.n}<span>คน</span></div><p class="metric-note">ค่าสมดุลทฤษฎี: ${spec?.expectedPosCm ?? '—'} cm (เฉพาะครูเห็น)</p></article>
     </div>
 
@@ -1601,12 +1814,13 @@ function renderTeacherOverviewTab(isArch = false) {
                       <td>
                         <span class="badge ${st.preReceipt ? 'done' : ''}">${st.preReceipt ? (st.preSource?.startsWith('paper') ? 'กระดาษ' : 'ส่งแล้ว') : (st.attendanceStatus === 'PRESENT' ? 'พร้อมแล้ว' : 'ยังไม่เข้า')}</span>
                         ${d.canRevealPreAnswers && st.preRawScore !== null ? `<div style="font-size:11px;margin-top:3px">Pre: <strong>${st.preRawScore}/3</strong>${st.postRawScore !== null ? ` · Post: <strong>${st.postRawScore}/4</strong>` : ''}</div>` : ''}
+                        ${autoSubmissionNote(st.preSource, st.preAutoFilled)}
                         ${st.predictPositionCm !== null ? `<div style="font-size:11px;margin-top:3px">Q4: <strong>${st.predictPositionCm} cm</strong></div>` : ''}
                         ${st.interventions?.length ? `<div style="font-size:10px;color:var(--green)">ช่วยแล้ว ${st.interventions.length} ครั้ง</div>` : ''}
                       </td>
                       <td style="white-space:nowrap">
                         ${!isArch ? `
-                          <button class="tiny" data-reset-claim="${esc(st.studentId)}">รีเซ็ตเครื่อง</button><br>
+                          <button class="tiny" data-reset-claim="${esc(st.studentId)}">ยกเลิกสิทธิ์ทุกเครื่อง</button><br>
                           <button class="tiny" data-paper-student="${esc(st.studentId)}">บันทึกกระดาษ</button><br>
                           ${st.preReceipt ? `<button class="tiny danger-link" data-delete-submission="${esc(st.studentId)}" data-delete-target="pre">ลบคำตอบ Pre</button><br>` : ''}
                         ` : ''}
@@ -1813,7 +2027,7 @@ function renderTeacherOutcomesTab(isArch = false) {
               <span class="pill open">กิจกรรมที่ 3</span>
               <strong>Postcheck (4 ข้อ) + สะท้อนผล (2 ข้อ) & จับคู่เทียบก่อน–หลัง</strong>
             </div>
-            <p class="muted" style="margin:4px 0 0;font-size:0.86rem">สถานะตอนนี้: <strong>${esc(ML_PHASE_META[s.phase]?.label || s.phase)}</strong> · ส่งแล้ว ${totalPostDone}/${d.counts.rosterCount} คน</p>
+            <p class="muted" style="margin:4px 0 0;font-size:0.86rem">สถานะตอนนี้: <strong>${esc(ML_PHASE_META[s.phase]?.label || s.phase)}</strong> · ส่งแล้ว ${totalPostDone}/${d.counts.rosterCount} คน · ส่งอัตโนมัติ ${d.counts.postAutoCount || 0} คน</p>
           </div>
           <div class="actions">
             <button type="button" class="button primary" data-action="refresh">${icon('refresh')} รีเฟรชยอดส่ง & ผลเทียบ</button>
@@ -1896,7 +2110,7 @@ function renderTeacherOutcomesTab(isArch = false) {
 
       <section class="panel" id="studentScoresArchivePanel">
         <div class="panel-header">
-          <div><h2>ตารางคะแนนและคำตอบรายบุคคล (เฉพาะครู · เก็บถาวรย้อนหลังได้)</h2><p>ดูคะแนน Pre (0–3), คำตอบคาดการณ์ข้อ 4, คะแนน Post (0–4) และระดับความมั่นใจของนักเรียนทุกคนในรอบนี้</p></div>
+          <div><h2>ตารางคะแนนและคำตอบรายบุคคล (เฉพาะครู · เก็บถาวรย้อนหลังได้)</h2><p>ยอดส่งรวมงานที่ส่งอัตโนมัติ ข้อที่ระบบสุ่มจะไม่รวมในคะแนน กราฟ และการเปรียบเทียบรายข้อ</p></div>
           <span class="panel-tag">${d.students.length} คน</span>
         </div>
         <div class="panel-body">
@@ -1909,9 +2123,9 @@ function renderTeacherOutcomesTab(isArch = false) {
                   return `<tr>
                     <td><strong>${String(st.rosterNo).padStart(2, '0')}</strong></td>
                     <td>${esc(st.displayFirst)} ${esc(st.displayLast)} <small class="muted">(${esc(st.studentId)})</small></td>
-                    <td>${st.preRawScore !== null ? `<strong>${st.preRawScore} / 3</strong>` : (st.preReceipt ? 'กระดาษ' : '<span class="muted">—</span>')}</td>
+                    <td>${st.preRawScore !== null ? `<strong>${st.preRawScore} / 3</strong>` : (st.preSource?.startsWith('paper') ? 'กระดาษ' : '<span class="muted">—</span>')}${autoSubmissionNote(st.preSource, st.preAutoFilled)}</td>
                     <td>${st.predictPositionCm !== null ? `${st.predictPositionCm} cm` : '<span class="muted">—</span>'}</td>
-                    <td>${st.postRawScore !== null ? `<strong>${st.postRawScore} / 4</strong>` : (st.postReceipt ? 'กระดาษ' : '<span class="muted">—</span>')}</td>
+                    <td>${st.postRawScore !== null ? `<strong>${st.postRawScore} / 4</strong>` : (st.postSource?.startsWith('paper') ? 'กระดาษ' : '<span class="muted">—</span>')}${autoSubmissionNote(st.postSource, st.postAutoFilled)}</td>
                     <td><small>${esc(saLabel)}</small></td>
                   </tr>`;
                 }).join('')}
@@ -2450,6 +2664,7 @@ function render() {
   $('#app').innerHTML = html;
   if (view === 'demo') bindDemoForms();
   else bindDynamicForms();
+  updateQuizClock();
 }
 
 function bindDynamicForms() {
@@ -2462,7 +2677,7 @@ function bindDynamicForms() {
       const studentId = $('#studentIdInput').value.trim();
       const joinPin = $('#joinPinInput')?.value?.trim() || '';
       try {
-        const res = await rpc('v2_lookupStudent', { room: selectedRoom, studentId, joinPin, deviceId });
+        const res = await rpcRetryBusy('v2_lookupStudent', { room: selectedRoom, studentId, joinPin });
         lookupPending = { ...res, joinPin };
         editDisplayOpen = false;
         render();
@@ -2485,122 +2700,22 @@ function bindDynamicForms() {
     };
   }
 
-  const preForm = $('#preQuizForm');
-  if (preForm) {
-    preForm.onchange = e => {
-      if (e.target.type === 'radio' && !preDraft.pending) {
-        preDraft.answers[e.target.name] = e.target.value;
-        savePreDraft();
-        const cnt = ['PRE-1', 'PRE-2', 'PRE-3'].filter(id => preDraft.answers[id]).length;
-        const pEl = $('#preProgress');
-        if (pEl) pEl.textContent = `Precheck ${cnt}/3 ข้อ`;
+  for (const kind of ['pre', 'post']) {
+    const form = $('#' + kind + 'QuizForm');
+    if (!form) continue;
+    const fields = { predictPosCm: 'predictPositionCm', predictReason: 'predictReason', exitNextStep: 'nextStep' };
+    form.oninput = e => {
+      const input = e.target;
+      if (input.type === 'radio') {
+        editQuizDraft(kind, input.name === 'EXIT-5' ? 'selfAssess' : input.name, input.value);
+        const n = Object.keys(quizDraft(kind).answers).length;
+        $('#' + kind + 'Progress').textContent = kind === 'pre' ? `Precheck ${n}/3 ข้อ` : `ตอบแล้ว ${n}/4 ข้อ`;
+      } else if (fields[input.id]) {
+        editQuizDraft(kind, fields[input.id], input.value);
+        if (input.id === 'exitNextStep') $('#exitCharCount').textContent = input.value.length + ' / 140 ตัวอักษร';
       }
     };
-    const posIn = $('#predictPosCm');
-    if (posIn) posIn.oninput = () => { preDraft.predictPositionCm = posIn.value; savePreDraft(); };
-    const rsnIn = $('#predictReason');
-    if (rsnIn) rsnIn.oninput = () => { preDraft.predictReason = rsnIn.value; savePreDraft(); };
-    preForm.onsubmit = async e => {
-      e.preventDefault();
-      if (submitting) return;
-      if (!preDraft.pending) {
-        const ok3 = ['PRE-1', 'PRE-2', 'PRE-3'].every(id => preDraft.answers[id]);
-        if (!ok3 || preDraft.predictPositionCm === '' || !String(preDraft.predictReason || '').trim()) {
-          notify(ML_ERRORS.INVALID_ANSWERS, true);
-          return;
-        }
-        preDraft.pending = {
-          submissionKey: uuid(),
-          answers: { ...preDraft.answers },
-          predictPositionCm: Number(preDraft.predictPositionCm),
-          predictReason: String(preDraft.predictReason).trim()
-        };
-        savePreDraft();
-      }
-      submitting = true;
-      render();
-      try {
-        const res = await rpcRetryBusy('v2_submitPre', {
-          sessionId: studentClaim.sessionId,
-          studentId: studentClaim.studentId,
-          claimToken: studentClaim.claimToken,
-          ...preDraft.pending
-        });
-        if (!res.accepted || !res.receipt) throw makeErr('STORAGE_UNCONFIRMED');
-        studentSnap.preReceipt = res;
-        studentSnap.preQuiz = null;
-        preDraft = { answers: {}, predictPositionCm: '', predictReason: '', pending: null };
-        mlStoreDel(mlDraftKey(studentClaim.sessionId, studentClaim.studentId, 'pre'));
-        notify('เซิร์ฟเวอร์ยืนยันการบันทึกคำตอบแล้ว');
-      } catch (err) {
-        notify(err.message, true);
-      } finally {
-        submitting = false;
-        render();
-        schedulePoll();
-      }
-    };
-  }
-
-  const postForm = $('#postQuizForm');
-  if (postForm) {
-    postForm.onchange = e => {
-      if (e.target.type === 'radio' && !postDraft.pending) {
-        if (e.target.name === 'EXIT-5') postDraft.selfAssess = e.target.value;
-        else postDraft.answers[e.target.name] = e.target.value;
-        savePostDraft();
-        const cnt = ['POST-1', 'POST-2', 'POST-3', 'POST-4'].filter(id => postDraft.answers[id]).length;
-        const pEl = $('#postProgress');
-        if (pEl) pEl.textContent = `ตอบแล้ว ${cnt}/4 ข้อ`;
-      }
-    };
-    const nextIn = $('#exitNextStep');
-    if (nextIn) nextIn.oninput = () => {
-      postDraft.nextStep = nextIn.value;
-      savePostDraft();
-      const cc = $('#exitCharCount');
-      if (cc) cc.textContent = `${nextIn.value.length} / 140 ตัวอักษร`;
-    };
-    postForm.onsubmit = async e => {
-      e.preventDefault();
-      if (submitting) return;
-      if (!postDraft.pending) {
-        const ok4 = ['POST-1', 'POST-2', 'POST-3', 'POST-4'].every(id => postDraft.answers[id]);
-        if (!ok4 || !postDraft.selfAssess || !String(postDraft.nextStep || '').trim()) {
-          notify(ML_ERRORS.INVALID_ANSWERS, true);
-          return;
-        }
-        postDraft.pending = {
-          submissionKey: uuid(),
-          answers: { ...postDraft.answers },
-          selfAssess: postDraft.selfAssess,
-          nextStep: String(postDraft.nextStep).trim()
-        };
-        savePostDraft();
-      }
-      submitting = true;
-      render();
-      try {
-        const res = await rpcRetryBusy('v2_submitPost', {
-          sessionId: studentClaim.sessionId,
-          studentId: studentClaim.studentId,
-          claimToken: studentClaim.claimToken,
-          ...postDraft.pending
-        });
-        if (!res.accepted || !res.receipt) throw makeErr('STORAGE_UNCONFIRMED');
-        studentSnap.postReceipt = res;
-        studentSnap.postQuiz = null;
-        postDraft = { answers: {}, selfAssess: '', nextStep: '', pending: null };
-        mlStoreDel(mlDraftKey(studentClaim.sessionId, studentClaim.studentId, 'post'));
-        notify('เซิร์ฟเวอร์ยืนยันการบันทึก Postcheck + Exit Ticket แล้ว');
-      } catch (err) {
-        notify(err.message, true);
-      } finally {
-        submitting = false;
-        render();
-        schedulePoll();
-      }
-    };
+    form.onsubmit = e => { e.preventDefault(); submitQuiz(kind); };
   }
 
   const addMemForm = $('#addMemberForm');
@@ -2617,8 +2732,7 @@ function bindDynamicForms() {
           sessionId: studentClaim.sessionId,
           studentId: studentClaim.studentId,
           claimToken: studentClaim.claimToken,
-          memberStudentId: id,
-          deviceId
+          memberStudentId: id
         });
         if (m.alreadyInGroupId && m.alreadyInGroupId !== groupUi.selectedGroupId) {
           notify(`รหัส ${id} อยู่ในกลุ่ม ${m.alreadyInGroupId} แล้ว กรุณาตรวจสอบ`, true);
@@ -2760,13 +2874,12 @@ async function executeConfirmIdentity(overrides = {}) {
   const btnEl = $('#confirmIdBtn');
   if (btnEl) btnEl.disabled = true;
   try {
-    const existing = loadClaimForSession(lookupPending.sessionId);
+    const menu = targetMenu;
     const res = await rpcRetryBusy('v2_confirmIdentity', {
       room: lookupPending.room,
       studentId: lookupPending.studentId,
       joinPin: lookupPending.joinPin || '',
-      existingClaimToken: existing && existing.studentId === lookupPending.studentId ? existing.claimToken : '',
-      deviceId,
+      sessionId: lookupPending.sessionId, menu,
       ...overrides
     });
     saveClaimForSession({
@@ -2781,8 +2894,11 @@ async function executeConfirmIdentity(overrides = {}) {
     editDisplayOpen = false;
     if (res.student.discrepancyWarning) notify(res.student.discrepancyWarning);
     if (targetMenu === 'post') postIdentityConfirmedFor = `${res.session.sessionId}:${res.student.studentId}`;
-    view = targetMenu;
-    await refresh(true);
+    view = menu;
+    if (res.snapshot) {
+      applyStudentSnapshot(res.snapshot);
+      render();
+    } else await refresh(true);
     schedulePoll();
   } catch (err) {
     notify(err.message, true);
@@ -2798,7 +2914,7 @@ async function openStudentMenu(menu) {
   const hasPreReceipt = existing && studentSnap?.preReceipt && studentSnap.student?.studentId === existing.studentId;
   const hasPostReceipt = existing && studentSnap?.postReceipt && studentSnap.student?.studentId === existing.studentId;
 
-  if (menu === 'pre' && phase !== 'PRE_OPEN' && phase !== 'PREP' && !hasPreReceipt) {
+  if (menu === 'pre' && phase !== 'PRE_OPEN' && phase !== 'PREP' && !hasPreReceipt && !studentSnap?.preInProgress) {
     notify('เมนู Precheck + Predict ปิดรับคำตอบแล้ว', true);
     return;
   }
@@ -2806,7 +2922,7 @@ async function openStudentMenu(menu) {
     notify('เมนูงานกลุ่มยังไม่เปิดใช้งาน กรุณารอสัญญาณจากครู', true);
     return;
   }
-  if (menu === 'post' && phase !== 'POST_OPEN' && phase !== 'B_PRACTICE' && !hasPostReceipt) {
+  if (menu === 'post' && phase !== 'POST_OPEN' && phase !== 'B_PRACTICE' && !hasPostReceipt && !studentSnap?.postInProgress) {
     notify('เมนู Postcheck + Exit Ticket ยังไม่เปิด กรุณารอสัญญาณจากครูช่วงที่ 7', true);
     return;
   }
@@ -2821,6 +2937,7 @@ async function openStudentMenu(menu) {
   } else {
     lookupPending = null;
     editDisplayOpen = false;
+    clearTimeout(pollTimer);
     view = 'identify';
     render();
   }
@@ -2849,6 +2966,8 @@ function openTeacherLogin() {
     b.disabled = true;
     $('#teacherLoginErr').textContent = '';
     try {
+      const deviceId = mlStoreGet('ml-v2-teacher-login') || uuid();
+      mlStoreSet('ml-v2-teacher-login', deviceId);
       const res = await rpc('login', { code: $('#teacherSecretInput').value, deviceId });
       teacherToken = res.teacherToken;
       try { sessionStorage.setItem('ml-v2-teacher-token', teacherToken); } catch {}
@@ -2906,7 +3025,7 @@ async function openCreateSessionModal() {
           </select>
         </div>
       </div>
-      <p class="muted" style="font-size:12px;margin-top:8px">Precheck + Predict รวม ${mlLessonTime('PRE_OPEN')} · Postcheck + Exit Ticket รวม ${mlLessonTime('POST_OPEN')}<br>ครูใช้นาฬิกาแยกและกดเปิด–ปิดรับเองทุกกิจกรรม</p>
+      <p class="muted" style="font-size:12px;margin-top:8px">Precheck + Predict รวม ${mlLessonTime('PRE_OPEN')} · Postcheck + Exit Ticket รวม ${mlLessonTime('POST_OPEN')}<br>เริ่มจับเวลารายคนเมื่อเปิดโจทย์และส่งอัตโนมัติเมื่อหมดเวลา</p>
       <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px">
         <input type="checkbox" id="csRequirePin"> เปิดใช้รหัสเข้าคาบ (Room PIN 4 หลัก)
       </label>
@@ -3271,40 +3390,53 @@ async function refresh(force = false, opts = {}) {
           loadProjectorGroupImages(targetGid);
         }
       } else {
-        roomsData = await rpc('v2_roomsStatus', {}, 'api', silentOpt);
-        online = true;
-        const active = activeSessionForRoom(selectedRoom);
-        if (active) {
-          const saved = loadClaimForSession(active.sessionId);
-          if (saved && (!studentClaim || studentClaim.sessionId !== active.sessionId)) {
-            studentClaim = saved;
-            loadDrafts();
-          }
+        const screen = view;
+        const roomName = selectedRoom;
+        // One request per poll. While waiting, poll only the shared room status
+        // until admission opens. While working, the snapshot includes the phase.
+        const known = activeSessionForRoom(roomName);
+        const working = studentClaim && known?.sessionId === studentClaim.sessionId && ['pre', 'group', 'post'].includes(screen);
+        const waiting = (screen === 'pre' && studentSnap?.session.phase === 'PREP') ||
+          (screen === 'post' && studentSnap?.session.phase === 'B_PRACTICE');
+        if (!working || (!force && waiting)) {
+          roomsData = await rpc('v2_roomsStatus', {}, 'api', silentOpt);
+          if (screen !== view || roomName !== selectedRoom) return;
         }
-        if (studentClaim && active && studentClaim.sessionId === active.sessionId && ['room', 'pre', 'group', 'post'].includes(view)) {
+        online = true;
+        const active = activeSessionForRoom(roomName);
+        if (active && studentClaim?.sessionId !== active.sessionId) {
+          studentClaim = loadClaimForSession(active.sessionId);
+          studentSnap = null;
+          if (studentClaim) loadDrafts();
+        }
+        if (!force && waiting && active?.phase === studentSnap?.session.phase) return;
+        if (studentClaim && active?.sessionId === studentClaim.sessionId && ['room', 'pre', 'group', 'post'].includes(screen)) {
+          const claim = studentClaim;
+          const preReceipt = studentSnap?.preReceipt;
+          const postReceipt = studentSnap?.postReceipt;
+          const menu = screen === 'post' && postIdentityConfirmedFor !== claim.sessionId + ':' + claim.studentId ? 'identity' : screen;
           try {
-            studentSnap = await rpc('v2_studentSnapshot', {
-              sessionId: studentClaim.sessionId,
-              studentId: studentClaim.studentId,
-              claimToken: studentClaim.claimToken
+            const snap = await rpc('v2_studentSnapshot', {
+              ...quizCredentials(claim), menu
             }, 'api', silentOpt);
-            syncGroupPreviewCache(studentSnap?.group?.myGroup);
+            if (screen !== view || claim !== studentClaim || roomName !== selectedRoom) return;
+            if ((!preReceipt && studentSnap?.preReceipt && !snap.preReceipt) ||
+                (!postReceipt && studentSnap?.postReceipt && !snap.postReceipt)) return;
+            applyStudentSnapshot(snap);
           } catch (err) {
+            if (screen !== view || claim !== studentClaim) return;
             if (['CLAIM_INVALID', 'CLAIM_EXPIRED', 'SESSION_CHANGED'].includes(err.code)) {
-              mlStoreDel(mlClaimKey(studentClaim.sessionId));
-              studentClaim = null;
-              studentSnap = null;
+              clearStudentLogin();
               notify(err.message, true);
               view = 'room';
-            } else {
-              throw err;
-            }
+            } else throw err;
           }
         }
         // Avoid disruptive re-renders while student is typing inside quiz/group forms!
         const stamp = JSON.stringify([
           view, selectedRoom, roomsData?.activeSession?.sessionId, roomsData?.activeSession?.phase,
           studentSnap?.session?.phase, studentSnap?.preReceipt?.receipt, studentSnap?.postReceipt?.receipt,
+          studentSnap?.preQuiz?.attemptId, studentSnap?.postQuiz?.attemptId,
           studentSnap?.preQuiz?.predictUnlocked, studentSnap?.group?.myGroup?.uploadStatus,
           studentSnap?.group?.myGroup?.pagesUploaded, studentSnap?.group?.myGroup?.pageMeta?.map(m => m?.fileId || ''),
           studentSnap?.group?.myGroup?.canEditUpload, studentSnap?.group?.myGroup?.teacherDeletedPage, studentSnap?.group?.assignedPeer?.uploadStatus,
@@ -3354,7 +3486,8 @@ function schedulePoll() {
   }
   const waitingForQuiz = (view === 'pre' && studentSnap?.session?.phase === 'PREP')
     || (view === 'post' && studentSnap?.session?.phase === 'B_PRACTICE');
-  const baseMs = waitingForQuiz ? 4500 : ((view === 'pre' || view === 'post') ? 12000 : (view === 'projector' ? 7500 : 7000));
+  const baseMs = waitingForQuiz ? 4000 : (view === 'pre' && studentSnap?.preQuiz && !studentSnap.preQuiz.predictUnlocked) ? 6000
+    : ['pre', 'post'].includes(view) ? 24000 : view === 'projector' ? 7500 : view === 'rooms' ? 15000 : 9000;
   pollTimer = setTimeout(async () => { await refresh(false); schedulePoll(); }, baseMs + Math.random() * 1200);
 }
 
@@ -3416,10 +3549,8 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-drawer-reset-demo]')) { setDrawer(false); resetDemoState(false); render(); return; }
   if (e.target.closest('[data-drawer-switch-student]')) {
     setDrawer(false);
-    const act = activeSessionForRoom(selectedRoom);
-    if (act) mlStoreDel(mlClaimKey(act.sessionId));
-    studentClaim = null; studentSnap = null; postIdentityConfirmedFor = '';
-    resetGroupUi();
+    clearStudentLogin();
+    view = 'room';
     render();
     return;
   }
@@ -3807,13 +3938,13 @@ document.addEventListener('click', async e => {
   const resetClaimBtn = e.target.closest('[data-reset-claim]');
   if (resetClaimBtn) {
     const sid = resetClaimBtn.dataset.resetClaim;
-    modal('รีเซ็ตอุปกรณ์ของนักเรียน', `<p>ปลดล็อกสิทธิ์เครื่องเดิมของรหัส <strong>${esc(sid)}</strong> เพื่อให้เข้าใช้งานจากอุปกรณ์ใหม่ได้ คำตอบที่ส่งแล้วจะยังคงเดิม</p>`,
+    modal('ยกเลิกการเข้าสู่ระบบทุกเครื่อง', `<p>รหัส <strong>${esc(sid)}</strong> เข้าได้หลายเครื่องอยู่แล้ว การยกเลิกสิทธิ์จะให้ทุกเครื่องยืนยันตัวตนใหม่ โดยเวลาและคำตอบเดิมยังอยู่</p>`,
       `<button class="button" data-action="dismiss">ยกเลิก</button><button class="button danger" id="doResetClaimBtn">ยืนยันรีเซ็ต</button>`);
     $('#doResetClaimBtn').onclick = async () => {
       try {
         await rpc('v2_resetClaim', { sessionId: selectedSessionId, studentId: sid });
         dismiss();
-        notify('รีเซ็ตสิทธิ์เครื่องนักเรียนแล้ว');
+        notify('ยกเลิกสิทธิ์เดิมทุกเครื่องแล้ว');
         await refresh(true);
       } catch (err) { notify(err.message, true); }
     };
@@ -4184,10 +4315,8 @@ document.addEventListener('click', async e => {
     else if (action === 'goRooms') { view = 'rooms'; location.hash = 'rooms'; await refresh(true); schedulePoll(); }
     else if (action === 'goRoom' || action === 'cancelIdentify') { lookupPending = null; view = 'room'; location.hash = 'room'; await refresh(true); schedulePoll(); }
     else if (action === 'switchStudent') {
-      const act = activeSessionForRoom(selectedRoom);
-      if (act) mlStoreDel(mlClaimKey(act.sessionId));
-      studentClaim = null; studentSnap = null; postIdentityConfirmedFor = '';
-      resetGroupUi();
+      clearStudentLogin();
+      view = 'room';
       render();
     }
     else if (action === 'resetLookup') { lookupPending = null; editDisplayOpen = false; render(); }
@@ -4195,7 +4324,8 @@ document.addEventListener('click', async e => {
     else if (action === 'confirmIdentityQuick') { await executeConfirmIdentity({}); }
     else if (action === 'confirmPostIdentity') {
       postIdentityConfirmedFor = `${studentSnap.session.sessionId}:${studentSnap.student.studentId}`;
-      render();
+      await refresh(true);
+      schedulePoll();
     }
     else if (action === 'refresh') { await refresh(true); }
     else if (action === 'toggleEditGroupMembers') {
@@ -4632,8 +4762,18 @@ $('#modal').addEventListener('click', e => {
 });
 document.addEventListener('visibilitychange', () => {
   if (view === 'demo') return;
-  if (!document.hidden) { refresh(false); schedulePoll(); }
-  else clearTimeout(pollTimer);
+  if (!document.hidden) { updateQuizClock(); refresh(false); schedulePoll(); }
+  else {
+    clearTimeout(pollTimer);
+    if (['pre', 'post'].includes(view)) flushDraft(view, quizDraft(view));
+  }
+});
+
+window.addEventListener('online', () => {
+  if (['pre', 'post'].includes(view)) {
+    flushDraft(view, quizDraft(view));
+    refresh(false);
+  }
 });
 
 async function init() {

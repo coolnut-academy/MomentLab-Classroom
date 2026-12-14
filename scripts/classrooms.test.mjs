@@ -1,7 +1,7 @@
 /** Local room-isolation regression checks. Storage is mocked; no school writes. */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import vm from 'node:vm';
@@ -14,7 +14,16 @@ function app(){
   const cache=new Map(),book={};
   class ServerDate extends Date{constructor(...args){super(...(args.length?args:[time]));}static now(){return time;}}
   const c=vm.createContext({Date:ServerDate,Utilities:{getUuid:randomUUID,DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_a,text)=>Array.from(createHash('sha256').update(String(text)).digest(),n=>n>127?n-256:n)},SpreadsheetApp:{flush(){}},LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},CacheService:{getScriptCache:()=>({get:k=>cache.get(k)||null,put:(k,v)=>cache.set(k,v),remove:k=>cache.delete(k)})}});
-  vm.runInContext(readFileSync(root+'apps-script/Content.gs','utf8')+'\n'+readFileSync(root+'apps-script/Code.gs','utf8'),c);
+  const privateContent = root + 'apps-script/Content.gs';
+  if (existsSync(privateContent)) vm.runInContext(readFileSync(privateContent, 'utf8'), c);
+  else c.MC_CONTENT = {
+    version: 'synthetic-v1',
+    questions: [1, 2, 3].map(n => ({
+      question_id: 'Q0-0' + n, stem: 'Synthetic question ' + n,
+      choices: ['A', 'B', 'C', 'D'].map(id => ({ choice_id: id, text: id }))
+    }))
+  };
+  vm.runInContext(readFileSync(root+'apps-script/Code.gs','utf8'),c);
   c.book_=()=>book;c.table_=()=>({});
   c.rows_=(_b,kind)=>[...tables[kind]].map(([key,value])=>({key,value:clone(value)}));
   c.find_=(_b,kind,key)=>clone(tables[kind].get(key)||null);

@@ -20,7 +20,7 @@ var ML_KNOWN_ERRORS = [
   'INVALID_REQUEST', 'INVALID_STUDENT', 'INVALID_ROOM', 'INVALID_PIN', 'INVALID_GROUP',
   'INVALID_GROUP_SIZE', 'INVALID_REVIEW', 'INVALID_IMAGE', 'IMAGE_TOO_LARGE', 'IMAGE_NOT_FOUND',
   'INVALID_ROSTER_FORMAT', 'ROSTER_PREVIEW_MISMATCH', 'ROSTER_EMPTY', 'INVALID_PREDICT_SPEC',
-  'SEAT_TAKEN', 'CLAIM_INVALID', 'CLAIM_TAKEN', 'CLAIM_EXPIRED', 'SESSION_CHANGED',
+  'SEAT_TAKEN', 'CLAIM_INVALID', 'CLAIM_EXPIRED', 'SESSION_CHANGED',
   'SESSION_NOT_FOUND', 'NO_ACTIVE_SESSION', 'SESSION_ARCHIVED', 'SESSION_CAP_REACHED',
   'ACTIVE_SESSION_LIVE', 'TAB_COLLISION', 'NOT_OPEN', 'NOT_LIVE', 'DEADLINE_PASSED',
   'PREDICT_LOCKED', 'INVALID_ANSWERS', 'SUBMISSION_CONFLICT', 'CONTENT_PENDING',
@@ -166,7 +166,7 @@ function apiUpload(request) {
 
 function dispatchV2_(action, data, teacherToken) {
   var publicRead = ['v2_roomsStatus', 'v2_lookupStudent', 'v2_studentSnapshot', 'v2_lookupPeerMember', 'v2_getGroupImage'];
-  var publicWrite = ['v2_confirmIdentity', 'v2_submitPre', 'v2_registerGroup', 'v2_deleteGroupPage', 'v2_reopenGroupUpload', 'v2_finalizeGroup', 'v2_submitReview', 'v2_submitPost'];
+  var publicWrite = ['v2_confirmIdentity', 'v2_saveQuizDraft', 'v2_submitPre', 'v2_registerGroup', 'v2_deleteGroupPage', 'v2_reopenGroupUpload', 'v2_finalizeGroup', 'v2_submitReview', 'v2_submitPost'];
   var teacherRead = ['v2_listSessions', 'v2_previewPredict', 'v2_dashboard', 'v2_projection', 'v2_exportRound', 'v2_legacySummary', 'v2_importRosterPreview'];
   var teacherWrite = [
     'v2_schemaInit', 'v2_importRosterCommit', 'v2_createSession', 'v2_recoverFailedSession',
@@ -183,11 +183,15 @@ function dispatchV2_(action, data, teacherToken) {
 
   if (isTeacherAction) requireTeacher_(teacherToken);
 
+  // Capture arrival before any Sheets I/O or contention for the write lock.
+  var receivedAt = mlNow_();
+  if (action === 'v2_roomsStatus') return mlPublicRoomsStatus_();
   var book = mlBook_();
-
-  if (action === 'v2_roomsStatus') return mlPublicRoomsStatus_(book);
   if (action === 'v2_lookupStudent') return mlLookupStudent_(book, data);
-  if (action === 'v2_studentSnapshot') return mlStudentSnapshot_(book, data);
+  // Checking in needs a write lock only for an explicit display correction.
+  if (action === 'v2_confirmIdentity') return mlConfirmIdentity_(book, data, receivedAt);
+  if (action === 'v2_studentSnapshot') return mlStudentSnapshot_(book, data, receivedAt);
+  if (action === 'v2_saveQuizDraft') return mlSaveQuizDraft_(book, data, receivedAt);
   if (action === 'v2_lookupPeerMember') return mlLookupPeerMember_(book, data);
   if (action === 'v2_getGroupImage') {
     var asTeacher = false;
@@ -216,18 +220,18 @@ function dispatchV2_(action, data, teacherToken) {
   if (action === 'v2_exportRound') return mlExportRound_(book, data);
   if (action === 'v2_legacySummary') return mlLegacySummary_(book);
 
+
   // Critical write section protected by ScriptLock
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) fail_('BUSY');
   try {
-    if (action === 'v2_confirmIdentity') return mlConfirmIdentity_(book, data);
-    if (action === 'v2_submitPre') return mlSubmitPre_(book, data);
+    if (action === 'v2_submitPre') return mlSubmitQuiz_(book, data, 'pre', receivedAt);
     if (action === 'v2_registerGroup') return mlRegisterGroup_(book, data);
     if (action === 'v2_deleteGroupPage') return mlDeleteGroupPage_(book, data, false);
     if (action === 'v2_reopenGroupUpload') return mlReopenGroupUpload_(book, data, false);
     if (action === 'v2_finalizeGroup') return mlFinalizeGroup_(book, data);
     if (action === 'v2_submitReview') return mlSubmitReview_(book, data);
-    if (action === 'v2_submitPost') return mlSubmitPost_(book, data);
+    if (action === 'v2_submitPost') return mlSubmitQuiz_(book, data, 'post', receivedAt);
 
     if (action === 'v2_schemaInit') return mlInitSchema_(book, Boolean(data.dryRun));
     if (action === 'v2_importRosterCommit') return mlImportRosterCommit_(book, data);

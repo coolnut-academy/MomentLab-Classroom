@@ -528,6 +528,17 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
   border: 1.5px solid var(--border-color);
   background: var(--bg-surface);
 }
+.quiz-clock {
+  display: block;
+  color: var(--green);
+  font-weight: 800;
+  font-size: 1.7rem;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+}
+.quiz-clock.urgent { color: var(--red); }
 .quiz-sticky h2 { font-size: 1.05rem; color: var(--ink-heading); }
 .quiz-sticky p { font-size: 0.82rem; color: var(--muted); }
 .timer { color: var(--green); font-size: 1.85rem; font-weight: 800; }
