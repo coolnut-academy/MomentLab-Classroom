@@ -73,9 +73,13 @@ function setup() {
 }
 
 function doGet() {
-  return HtmlService.createHtmlOutputFromFile('Index')
+  var out = HtmlService.createHtmlOutputFromFile('Index')
     .setTitle('Moment Lab Classroom · โมเมนต์ของแรง')
     .addMetaTag('viewport', 'width=device-width,initial-scale=1');
+  if (typeof out.setFaviconUrl === 'function') {
+    out.setFaviconUrl('https://coolnut-academy.github.io/MomentLab-Classroom/favicon.png');
+  }
+  return out;
 }
 
 /**

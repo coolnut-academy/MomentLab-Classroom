@@ -20,7 +20,7 @@ const context = vm.createContext({
   },
   HtmlService: {
     createHtmlOutput(html) {
-      return { getContent: () => html, setTitle() { return this; }, addMetaTag() { return this; } };
+      return { getContent: () => html, setTitle() { return this; }, addMetaTag() { return this; }, setFaviconUrl() { return this; } };
     }
   }
 });

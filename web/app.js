@@ -729,7 +729,7 @@ function purposeBadge(purpose) {
 }
 
 function footerHtml() {
-  return `<footer class="footnote"><span>Moment Lab Classroom V2.0 · โมเมนต์ของแรงและสมดุลต่อการหมุน</span><span>แบบจำลองช่วยอธิบาย · ควบคู่การทดลองจริงด้วยไม้เมตร</span></footer>`;
+  return `<footer class="footnote"><span class="footer-brand"><span class="brand-symbol brand-symbol-xs" aria-hidden="true"></span><span>Moment Lab Classroom V2.0 · โดย <strong>นายสาธิต ศิริวัชน์</strong> โรงเรียนห้องสอนศึกษา ในพระอุปถัมภ์ฯ</span></span><span>แบบจำลองช่วยอธิบาย · ควบคู่การทดลองจริงด้วยไม้เมตร</span></footer>`;
 }
 
 function modal(title, body, actions = '') {
@@ -775,6 +775,14 @@ function renderRoomsView() {
         <div class="lesson-label">ฟิสิกส์ 2 · โมเมนต์ของแรงและสมดุลต่อการหมุน</div>
         <h1>เริ่มจากสิ่งที่เราคิด<br>ค้นพบจริงด้วยไม้เมตร</h1>
         <p>เลือกห้องเรียนด้านล่างเพื่อเข้าสู่ 3 กิจกรรมหลักของคาบเรียน: <strong>Precheck + Predict</strong>, <strong>งานกลุ่ม</strong> และ <strong>Postcheck + Exit Ticket</strong></p>
+        <div class="owner-credit-card" id="ownerCredit">
+          <span class="brand-symbol brand-symbol-md" role="img" aria-label="Moment Lab"></span>
+          <div class="owner-credit-text">
+            <span class="owner-credit-kicker">ผู้พัฒนาและดูแลเว็บไซต์</span>
+            <strong class="owner-credit-name">นายสาธิต ศิริวัชน์</strong>
+            <span class="owner-credit-school">โรงเรียนห้องสอนศึกษา ในพระอุปถัมภ์ฯ</span>
+          </div>
+        </div>
         <div class="entry-connection">
           <span class="connection-dot ${online ? '' : 'off'}"></span>
           <span>${online ? 'เชื่อมต่อห้องเรียนแล้ว' : (HAS_BACKEND ? 'กำลังเชื่อมต่อห้องเรียน...' : 'รอเปิดผ่านลิงก์ห้องเรียน')}</span>
@@ -2904,7 +2912,7 @@ function renderProjectorView() {
   return `
     <section class="projection">
       <div class="projection-head">
-        <span class="small">Moment Lab Classroom · ${esc(s.room)}${s.purpose && s.purpose !== 'REAL' ? ' · ' + esc(s.purpose) : ''}</span>
+        <span class="proj-brand-row"><span class="brand-symbol brand-symbol-sm" aria-hidden="true"></span><span>Moment Lab Classroom · ${esc(s.room)}${s.purpose && s.purpose !== 'REAL' ? ' · ' + esc(s.purpose) : ''}</span></span>
         <div class="projection-tabs">
           ${[['STATUS', 'สถานะรอบกิจกรรม'], ['PREDICT', 'โจทย์ข้อ 4 + แบบจำลอง'], ['PRE_DIST', 'ภาพรวม Precheck'], ['GROUP', 'ผลงานกลุ่ม'], ['POST_DIST', 'ภาพรวม Postcheck']].map(([m, lbl]) => `
             <button class="button ${mode === m ? 'active' : 'ghost'}" data-proj-mode="${m}">${lbl}</button>
@@ -2943,9 +2951,12 @@ function renderDrawer() {
   const preset = ML_FONT_PRESETS[currentFontIdx] || ML_FONT_PRESETS[1];
   box.innerHTML = `
     <div class="drawer-head">
-      <div>
-        <strong class="drawer-title">เมนูห้องเรียน</strong>
-        <div class="muted" style="font-size:0.75rem">Moment Lab Classroom V2.0</div>
+      <div class="drawer-brand-row">
+        <span class="brand-symbol brand-symbol-sm" aria-hidden="true"></span>
+        <div>
+          <strong class="drawer-title">เมนูห้องเรียน</strong>
+          <div class="muted" style="font-size:0.75rem">Moment Lab Classroom V2.0</div>
+        </div>
       </div>
       <button class="icon-button" data-action="closeDrawer" aria-label="ปิดเมนู">${icon('close')}</button>
     </div>
@@ -2982,6 +2993,12 @@ function renderDrawer() {
       ${view === 'demo' ? `<button class="drawer-item" data-drawer-reset-demo="1">${icon('refresh')} ล้างแคชโหมดทดสอบ</button>` : `<button class="drawer-item" data-drawer-refresh="1">${icon('refresh')} อัปเดตสถานะห้องเรียน</button>`}
       ${studentClaim && view !== 'demo' ? `<button class="drawer-item" data-drawer-switch-student="1">${icon('user')} สลับรหัสนักเรียน</button>` : ''}
       <button class="drawer-item ${view === 'teacher' ? 'active' : ''}" data-drawer-teacher="1">${icon('shield')} พื้นที่ครูผู้สอน</button>
+    </div>
+
+    <div class="drawer-owner-foot">
+      <div>พัฒนาและดูแลเว็บไซต์โดย</div>
+      <strong>นายสาธิต ศิริวัชน์</strong>
+      <div>โรงเรียนห้องสอนศึกษา ในพระอุปถัมภ์ฯ</div>
     </div>
   `;
 }
@@ -3459,7 +3476,7 @@ function openTeacherLogin() {
     return;
   }
   modal('เข้าสู่ระบบครูผู้สอน', `
-    <div class="join-symbol" style="margin-bottom:14px">${icon('shield')}</div>
+    <div class="brand-symbol brand-symbol-lg" style="margin-bottom:14px" aria-hidden="true"></div>
     <p>ใส่รหัสครูผู้สอนเพื่อควบคุมรอบกิจกรรม ดูผลวิเคราะห์ และเปิดจอฉาย</p>
     <form id="teacherLoginForm">
       <label class="field-label" for="teacherSecretInput">รหัสครูผู้สอน</label>
