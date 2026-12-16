@@ -1,11 +1,14 @@
 /**
  * Moment Lab Classroom V2.0 — Evaluator / Committee Interactive Sandbox Mode.
  * 100% client-side localStorage simulation: NEVER writes to Google Sheets or Drive.
- * Uses dedicated DEMO sample items (never exposes server-side production answer keys).
+ * Uses dedicated DEMO sample items, 8 real-format filled Worksheet A pairs (16 JPEGs),
+ * live multi-group peer voting, 8-team Golden Aura Board, fullscreen 2-page viewer
+ * with header privacy masking, and 5E+POE pedagogical guide + real lab activity visuals.
  */
 'use strict';
 
 const ML_DEMO_STORAGE_KEY = 'ml-v2-demo-sandbox-v1';
+const ML_DEMO_ASSETS_GH_BASE = 'https://coolnut-academy.github.io/MomentLab-Classroom/demo-assets/';
 
 const ML_DEMO_ROSTER = [
   { studentId: '90001', first: 'นายสมชาย', last: 'จำลองหนึ่ง', no: 15 },
@@ -124,42 +127,271 @@ const ML_DEMO_POST_ITEMS = [
   }
 ];
 
+// 8 distinct real-format Worksheet A teams (matching physics calibration from Lesson Plan 5)
+const ML_DEMO_GROUPS_SEED = [
+  {
+    groupId: 'G01',
+    stickCode: 'M-01',
+    pivotCm: 46,
+    massG: 240,
+    comCm: 50.0,
+    calcCm: '78.8',
+    expCm: '80.0',
+    diffCm: '1.2',
+    badge: 'ข้อ 5 สลับตุ้ม · ครบทุกขั้น',
+    summary: 'จุดหมุน 46 cm · ไม้เมตร 240 g → คำนวณ 78.8 cm (ทดลอง 80.0 cm) · ข้อ 5 สลับ 50 g ที่ 10 cm, 100 g ที่ 54.4 cm',
+    quickComment: 'แผนภาพ FBD และสมการ 3 โมเมนต์ครบถ้วนชัดเจนมาก อธิบายเหตุผลความคลาดเคลื่อน 1.2 cm และข้อ 5 สลับตุ้มได้อย่างถูกต้อง',
+    seedReviews: [
+      { fromGroupId: 'G08', stars: 3, comment: 'คำนวณโมเมนต์ของแรงจากน้ำหนักไม้เมตรได้ชัดเจนมาก วาดแผนภาพ FBD ครบทั้งจุดหมุน O, COM และลูกศรทิศการหมุน' },
+      { fromGroupId: 'G02', stars: 3, comment: 'วิธีทำเป็นระเบียบ อ่านง่าย และข้อ 5 สลับตุ้ม 50 g มาไว้ฝั่งซ้ายคิดได้สร้างสรรค์และสมดุลจริง' },
+      { fromGroupId: 'G03', stars: 3, comment: 'อธิบายเหตุผลผลต่าง 1.2 cm จากความกว้างสันฐานรองได้ตรงประเด็นทางฟิสิกส์' },
+      { fromGroupId: 'G04', stars: 3, comment: 'ตรวจสอบหน่วยและทำเครื่องหมายยืนยันด้วยปากกาแดงครบถ้วน สมควรเป็นตัวแทนนำเสนอ' },
+      { fromGroupId: 'G05', stars: 3, comment: 'แสดงการหาร g ตลอดสมการและระบุแขนโมเมนต์ d₁, dᵣ, d₂ ครบทุกแรง' },
+      { fromGroupId: 'G06', stars: 3, comment: 'ผลงานสมบูรณ์ทั้ง 2 หน้า คำนวณและทดลองสอดคล้องกันมาก' }
+    ]
+  },
+  {
+    groupId: 'G02',
+    stickCode: 'M-02',
+    pivotCm: 45,
+    massG: 250,
+    comCm: 51.0,
+    calcCm: '65.0',
+    expCm: '60.0',
+    diffCm: '5.0',
+    badge: 'COM 51.0 cm · วิเคราะห์ผลต่าง 5 cm',
+    summary: 'จุดหมุน 45 cm · ไม้เมตร 250 g (COM 51 cm) → คำนวณ 65.0 cm (ทดลอง 60.0 cm) · ข้อ 5 วาง 100 g ที่ 15 cm, 50 g ที่ 75 cm',
+    quickComment: 'ตั้งสมการคิด COM = 51.0 cm ถูกต้องและวิเคราะห์สาเหตุผลต่าง 5.0 cm ได้มีเหตุผล แนะนำเพิ่มขั้นตอนการตัดหน่วยให้ชัดขึ้น',
+    seedReviews: [
+      { fromGroupId: 'G03', stars: 2, comment: 'คำนวณค่าทฤษฎี 65.0 cm ถูกต้อง และวิเคราะห์ผลต่าง 5.0 cm จากตำแหน่งสันฐานรองได้ดี แนะนำเพิ่มลูกศรทิศหมุนในข้อ 5' },
+      { fromGroupId: 'G04', stars: 2, comment: 'เข้าใจเรื่องจุดศูนย์กลางมวลไม่ตรง 50 cm (ได้ 51.0 cm) ควรระบุรายละเอียดการวัด COM เพิ่มอีกเล็กน้อย' },
+      { fromGroupId: 'G05', stars: 2, comment: 'สมการถูกต้องชัดเจน แต่อยากให้เขียนหน่วย g·cm กำกับทุกบรรทัด' },
+      { fromGroupId: 'G07', stars: 2, comment: 'ทดลองจริงแล้วบันทึกผลตามจริงไม่ปรับแก้ตัวเลขให้ตรงทฤษฎี ดีมากครับ' },
+      { fromGroupId: 'G08', stars: 2, comment: 'ปรับปรุงเพิ่มรายละเอียดด้วยปากกาแดงแล้ว อ่านเข้าใจง่ายขึ้น' }
+    ]
+  },
+  {
+    groupId: 'G03',
+    stickCode: 'M-03',
+    pivotCm: 45,
+    massG: 240,
+    comCm: 50.0,
+    calcCm: '71.0',
+    expCm: '71.0',
+    diffCm: '0.0',
+    badge: 'เด่นข้อ 6 แก้ปากกาแดง (74→71 cm)',
+    summary: 'จุดหมุน 45 cm · ไม้เมตร 240 g → เดิมคูณพลาดได้ 74 cm แล้วขีดฆ่าปากกาแดง (ไม่ลบของเดิม) แก้เป็น 71.0 cm ตรงผลทดลองเป๊ะ!',
+    quickComment: 'ยอดเยี่ยมมากที่ขีดฆ่าแก้ไขจุดคูณ 240×5 ด้วยปากกาแดงโดยไม่ลบคำตอบเดิม จนคำนวณได้ 71.0 cm ตรงกับผลการทดลองจริง 100%!',
+    seedReviews: [
+      { fromGroupId: 'G02', stars: 3, comment: 'แก้จุดคูณ 240×5 ด้วยปากกาแดงชัดเจนโดยคงคำตอบเดิมไว้ ทำให้เห็นกระบวนการเรียนรู้และตรงผลทดลอง 71.0 cm พอดี!' },
+      { fromGroupId: 'G04', stars: 3, comment: 'แสดงร่องรอยการปรับปรุงตามข้อเสนอแนะได้ดีมาก ครบทุกขั้นตอนตามเกณฑ์ข้อ 6' },
+      { fromGroupId: 'G05', stars: 3, comment: 'ลายมืออ่านง่าย แผนภาพแรงชัด และข้อ 5 เลื่อนตุ้ม 100 g มาที่ 25 cm คำนวณได้ 61.0 cm ถูกต้อง' },
+      { fromGroupId: 'G06', stars: 3, comment: 'การอธิบายผลข้อ 4 เชื่อมโยงผลทดลองกับความผิดพลาดเดิมได้อย่างซื่อสัตย์และเป็นวิทยาศาสตร์' },
+      { fromGroupId: 'G07', stars: 2, comment: 'ภาพรวมดีมากหลังแก้ปากกาแดง อยากให้เขียนระยะแขนโมเมนต์ข้อ 5 บนภาพเพิ่มอีกนิด' },
+      { fromGroupId: 'G08', stars: 2, comment: 'ตรวจทานครบถ้วน ตรงกับผลทดลอง 0.0 cm เยี่ยมมาก' }
+    ]
+  },
+  {
+    groupId: 'G04',
+    stickCode: 'M-04',
+    pivotCm: 45,
+    massG: 300,
+    comCm: 50.0,
+    calcCm: '65.0',
+    expCm: '65.0',
+    diffCm: '0.0',
+    badge: 'เด่นข้อ 5 วางตุ้มทั้งสองฝั่งซ้ายหมด!',
+    summary: 'จุดหมุน 45 cm · ไม้เมตร 300 g → คำนวณ 65.0 cm (ทดลอง 65.0 cm) · ข้อ 5 วางทั้ง 50 g (21 cm) และ 100 g (42 cm) ฝั่งซ้ายหมดถ่วงน้ำหนักไม้เมตร!',
+    quickComment: 'ข้อ 5 คิดนอกกรอบได้น่าประทับใจมาก วางตุ้มทั้งสองฝั่งซ้ายหมดเพื่อถ่วงน้ำหนักไม้เมตร 300 g ฝั่งขวา และคำนวณสมดุล 1,500 = 1,500 ได้เป๊ะ!',
+    seedReviews: [
+      { fromGroupId: 'G03', stars: 3, comment: 'ประทับใจข้อ 5 มาก! วางตุ้มทั้งสองฝั่งซ้ายหมดโดยใช้น้ำหนักไม้เมตร 300 g ถ่วงฝั่งขวาแทน แสดงว่าเข้าใจหลักโมเมนต์อย่างลึกซึ้ง' },
+      { fromGroupId: 'G05', stars: 3, comment: 'ผลการทดลอง 65.0 cm ตรงกับทฤษฎี 0.0 cm และแผนภาพ FBD สวยชัดเจน' },
+      { fromGroupId: 'G06', stars: 3, comment: 'คิดสมการสะอาด เป็นระบบ อ่านตามได้ทันที' },
+      { fromGroupId: 'G07', stars: 2, comment: 'คำนวณถูกต้องครบถ้วน แนะนำอธิบายเพิ่มเติมว่าถ้าวาง 50 g ไกลกว่า 21 cm จะเกิดอะไรขึ้น' },
+      { fromGroupId: 'G08', stars: 2, comment: 'ไอเดียข้อ 5 ดีมากครับ ทำตามเกณฑ์ครบทุกข้อ' },
+      { fromGroupId: 'G02', stars: 2, comment: 'ทดลองแม่นยำมาก สมการถูกต้องชัดเจน' }
+    ]
+  },
+  {
+    groupId: 'G05',
+    stickCode: 'M-05',
+    pivotCm: 45,
+    massG: 280,
+    comCm: 50.5,
+    calcCm: '64.2',
+    expCm: '66.5',
+    diffCm: '2.3',
+    badge: 'COM 50.5 cm · คำนวณทศนิยมละเอียด',
+    summary: 'จุดหมุน 45 cm · ไม้เมตร 280 g (COM 50.5 cm) → คำนวณ 64.2 cm (ทดลอง 66.5 cm) · ข้อ 5 วาง 100 g ที่ 22 cm, 50 g ที่ 60.2 cm',
+    quickComment: 'คำนวณทศนิยม COM = 50.5 cm ได้แม่นยำ (64.2 cm) และอธิบายความคลาดเคลื่อนจากสเกลเครื่องชั่งสปริงได้สมเหตุสมผล',
+    seedReviews: [
+      { fromGroupId: 'G04', stars: 3, comment: 'ละเอียดเรื่อง COM = 50.5 cm คำนวณ 280×5.5 = 1,540 ได้ถูกต้องไม่ปัดทิ้ง' },
+      { fromGroupId: 'G06', stars: 2, comment: 'คำนวณถูกต้องชัดเจน อยากให้ระบุการแปลงหน่วย SI เพิ่มในข้อ 2 (เห็นเติมด้วยปากกาแดงแล้ว ดีครับ)' },
+      { fromGroupId: 'G07', stars: 3, comment: 'อธิบายเหตุผลความต่าง 2.3 cm จากความละเอียดเครื่องชั่งสปริง 10 g ได้ดีมาก' },
+      { fromGroupId: 'G08', stars: 2, comment: 'แผนภาพอ่านง่าย สมการครบถ้วนดีครับ' },
+      { fromGroupId: 'G02', stars: 2, comment: 'ข้อ 5 คิดสัดส่วนการเลื่อนตุ้มได้ดี' }
+    ]
+  },
+  {
+    groupId: 'G06',
+    stickCode: 'M-06',
+    pivotCm: 44,
+    massG: 250,
+    comCm: 50.0,
+    calcCm: '62.0',
+    expCm: '60.0',
+    diffCm: '2.0',
+    badge: 'จุดหมุน 44 cm (เศษ 0)',
+    summary: 'จุดหมุน 44 cm · ไม้เมตร 250 g → คำนวณ 62.0 cm (ทดลอง 60.0 cm) · ข้อ 5 วาง 100 g ที่ 12 cm, 50 g ที่ 78.0 cm',
+    quickComment: 'ใช้กติกาจุดหมุนเศษ 0 = 44 cm ถูกต้อง คำนวณและทดลองใกล้เคียงกัน (ต่าง 2.0 cm) และปรับปรุงคำอธิบายข้อ 4 ด้วยปากกาแดงแล้ว',
+    seedReviews: [
+      { fromGroupId: 'G05', stars: 2, comment: 'สมการจุดหมุน 44 cm ถูกต้อง แนะนำขยายคำอธิบายข้อ 4 เรื่องแรงเสียดทานบนสันฐานรอง' },
+      { fromGroupId: 'G07', stars: 3, comment: 'ข้อ 5 เลือกวาง 100 g ที่ 12 cm และหาตำแหน่ง 50 g ที่ 78.0 cm ได้ถูกต้องชัดเจน' },
+      { fromGroupId: 'G08', stars: 2, comment: 'เขียนเป็นระเบียบ อ่านง่าย ครบทั้ง 2 หน้า' },
+      { fromGroupId: 'G03', stars: 2, comment: 'คำนวณถูกต้องครบถ้วน แนะนำเน้นลูกศรทิศทวน/ตามเข็มให้เด่นขึ้น' },
+      { fromGroupId: 'G04', stars: 2, comment: 'ทดลองจริงและวิเคราะห์ผลต่าง 2.0 cm ได้เหมาะสม' }
+    ]
+  },
+  {
+    groupId: 'G07',
+    stickCode: 'M-07',
+    pivotCm: 44,
+    massG: 300,
+    comCm: 50.0,
+    calcCm: '56.0',
+    expCm: '53.0',
+    diffCm: '3.0',
+    badge: 'เด่นข้อ 5 คิดย้อนกลับหา 100 g',
+    summary: 'จุดหมุน 44 cm · ไม้เมตร 300 g → คำนวณ 56.0 cm (ทดลอง 53.0 cm) · ข้อ 5 กำหนด 50 g ที่ 78 cm ย้อนคำนวณ 100 g ที่ 9.0 cm',
+    quickComment: 'วิเคราะห์เชิงปริมาณได้ว่า COM คลาดเคลื่อน 0.5 cm เทียบเท่าเลื่อนตุ้ม 50 g ถึง 3 cm และข้อ 5 คิดย้อนกลับหาตำแหน่ง 100 g ได้เฉียบคม',
+    seedReviews: [
+      { fromGroupId: 'G06', stars: 3, comment: 'ข้อ 4 อธิบายเชิงปริมาณ (300×0.5 = 150 → 3 cm) ได้น่าทึ่งมาก! แสดงว่าเข้าใจความไวของสมดุลจริง' },
+      { fromGroupId: 'G08', stars: 3, comment: 'ข้อ 5 กำหนดตุ้ม 50 g ก่อนแล้วย้อนหาตำแหน่ง 100 g (ได้ 9.0 cm) เป็นแนวคิดที่แตกต่างจากกลุ่มอื่นมาก' },
+      { fromGroupId: 'G02', stars: 2, comment: 'คำนวณดีมาก แนะนำเขียนระยะแขนโมเมนต์บนภาพให้ตัวใหญ่ขึ้นเล็กน้อย' },
+      { fromGroupId: 'G03', stars: 3, comment: 'แก้เพิ่มเติมรายละเอียดตามคำแนะนำด้วยปากกาแดงครบถ้วน' },
+      { fromGroupId: 'G05', stars: 2, comment: 'สมการชัดเจน ทดลองจริงบันทึกครบถ้วน' }
+    ]
+  },
+  {
+    groupId: 'G08',
+    stickCode: 'M-08',
+    pivotCm: 44,
+    massG: 250,
+    comCm: 50.0,
+    calcCm: '62.0',
+    expCm: '62.0',
+    diffCm: '0.0',
+    badge: 'จุดหมุน 44 cm · ทดลองตรงเป๊ะ 0.0 cm',
+    summary: 'จุดหมุน 44 cm · ไม้เมตร 250 g → คำนวณ 62.0 cm (ทดลอง 62.0 cm, ผลต่าง 0.0 cm) · ข้อ 5 วาง 100 g ที่ 10 cm, 50 g ที่ 82.0 cm',
+    quickComment: 'ผลการทดลอง 62.0 cm ตรงกับค่าคำนวณ 0.0 cm สมการเรียบร้อยอ่านง่าย ข้อ 5 ขยายระยะสมดุลได้ถูกต้องครบถ้วน',
+    seedReviews: [
+      { fromGroupId: 'G07', stars: 3, comment: 'ทดลองแม่นยำมาก ได้ 62.0 cm ตรงทฤษฎีเป๊ะ (ผลต่าง 0.0 cm) แผนภาพเรียบร้อยมาก' },
+      { fromGroupId: 'G02', stars: 3, comment: 'อธิบายผลข้อ 4 แสดงตัวเลขเปรียบเทียบ M ทวน = 2,400 กับ M ตาม = 1,500 + 900 ชัดเจนมาก' },
+      { fromGroupId: 'G03', stars: 3, comment: 'ข้อ 5 วาง 100 g ที่ 10 cm และ 50 g ที่ 82 cm ใช้ช่วงไม้เมตรได้คุ้มค่าและถูกต้อง' },
+      { fromGroupId: 'G04', stars: 3, comment: 'ตรวจทานครบถ้วนและยืนยันด้วยปากกาแดงเรียบร้อย' },
+      { fromGroupId: 'G06', stars: 2, comment: 'ดีมากครับ งานสะอาดอ่านง่ายทั้ง 2 หน้า' }
+    ]
+  }
+];
+
+const ML_DEMO_ACTIVITY_MEDIA = [
+  {
+    id: 'engage',
+    stepTag: 'ขั้นที่ 1 · สร้างความสนใจ (5 นาที)',
+    title: 'สถานการณ์ผลักประตูใกล้–ไกลบานพับ & Precheck 3 ข้อ',
+    file: 'activity/01_door_engage.jpg',
+    caption: 'กระตุ้นประสบการณ์เดิมเรื่องระยะแขนโมเมนต์ (d₁ vs d₂) ก่อนให้นักเรียนยืนยันตัวตน 5 หลักทำ Precheck รายบุคคลแบบสุ่มตัวเลขป้องกันการลอก',
+    jumpLabel: 'ทดลองทำ Precheck + Predict',
+    jumpAction: 'data-demo-menu="pre"'
+  },
+  {
+    id: 'poe',
+    stepTag: 'ขั้นที่ 2 · สำรวจและค้นหา · POE (10 นาที)',
+    title: 'ทำนายข้อ 4 → แบบจำลองคาน → ทดลองไม้เมตรจริง',
+    file: 'activity/02_meterstick_poe.jpg',
+    caption: 'นักเรียนทำนายตำแหน่งตุ้ม 50 g (Predict) บนเว็บ ครูฉายฮิสโทแกรมและเลื่อนแบบจำลองคาน จากนั้นตรวจสอบกับไม้เมตรจริง (100 g ที่ 40 cm, จุดหมุน 50 cm, 50 g ที่ 70 cm)',
+    jumpLabel: 'ลองเลื่อนแบบจำลองคาน',
+    jumpAction: 'data-demo-menu="pre"'
+  },
+  {
+    id: 'fulcrum',
+    stepTag: 'ขั้นที่ 2 · กติกาอุปกรณ์ใบงาน A (20 นาที)',
+    title: 'กติกาเล็งจุดหมุนจากเส้นขีดอ้างอิงกึ่งกลางสันฐานรอง',
+    file: 'activity/03_fulcrum_rule.jpg',
+    caption: 'แท่งฐานรองประยุกต์จากกล่องบรรจุลวดเย็บกระดาษ (หนา ~1 cm) ขีดเส้นอ้างอิงสีดำกึ่งกลางสัน เพื่อควบคุมความคลาดเคลื่อนการอ่านตำแหน่งจุดหมุนของทุกกลุ่มให้เป็นมาตรฐานเดียวกัน',
+    jumpLabel: 'ดูใบงาน A จริงทั้ง 8 กลุ่ม',
+    jumpAction: 'data-demo-nav="menu"'
+  },
+  {
+    id: 'kit',
+    stepTag: 'ขั้นที่ 2 · ชุดอุปกรณ์จริง 8 กลุ่ม',
+    title: 'ชุดทดลองสมดุลต่อการหมุนจริงในห้องเรียน ม.4',
+    file: 'activity/04_equipment_kit.jpg',
+    caption: 'ชุดอุปกรณ์ครบ 8 กลุ่ม: ไม้เมตร 8 อัน (ชั่งมวลจริงด้วยเครื่องชั่งสปริง 2 เครื่อง), ตุ้ม 100 g และ 50 g, ฐานรองกล่องลวดเย็บกระดาษขีดเส้นกลางสัน และเครื่องคิดเลขวิทยาศาสตร์ (ภาพปลอดข้อมูลส่วนบุคคล)',
+    jumpLabel: 'ลองอัปโหลดใบงาน A 2 หน้า',
+    jumpAction: 'data-demo-menu="group"'
+  },
+  {
+    id: 'fbd',
+    stepTag: 'ขั้นที่ 2–3 · จาก 2 โมเมนต์ สู่ 3 โมเมนต์ (จุดหมุนเยื้อง COM)',
+    title: 'แผนภาพวัตถุอิสระ (FBD) เมื่อจุดหมุน O ไม่ตรงจุดศูนย์กลางมวล C',
+    file: 'activity/05_fbd_offcenter.jpg',
+    caption: 'เชื่อมโยงกรณี O = C ไปสู่ O ≠ C ที่ต้องคิดน้ำหนักไม้เมตร (Wᵣ) ร่วมด้วยในสมการ ΣM ทวน = ΣM ตาม → นักเรียนถ่ายใบงาน A 2 หน้าขึ้นเว็บให้เพื่อนโหวต 1–3 ดาวและปรับปรุงด้วยปากกาแดง',
+    jumpLabel: 'ทดลองโหวตดาวหลายกลุ่ม',
+    jumpAction: 'data-demo-nav="vote"'
+  }
+];
+
+function demoAssetUrl(relPath) {
+  const clean = String(relPath || '').replace(/^\/+/, '');
+  const host = typeof location !== 'undefined' ? (location.hostname || '') : '';
+  const isLocal = /^(127\.0\.0\.1|localhost)$/i.test(host) || Boolean(typeof window !== 'undefined' && window.__ML_LOCAL_BRIDGE__);
+  if (!isLocal && ((typeof HAS_GAS !== 'undefined' && HAS_GAS) || /googleusercontent\.com$/i.test(host))) {
+    return ML_DEMO_ASSETS_GH_BASE + clean;
+  }
+  return 'demo-assets/' + clean;
+}
+
+function demoWorksheetImgUrl(groupCode, pageNo) {
+  const gid = ML_DEMO_GROUPS_SEED.some(g => g.groupId === groupCode) ? groupCode : 'G01';
+  const pg = pageNo === 2 ? 2 : 1;
+  return demoAssetUrl(`worksheets/${gid}_p${pg}.jpg`);
+}
+
 function demoWorksheetSvgDataUrl(groupCode, pageNo) {
+  const seed = ML_DEMO_GROUPS_SEED.find(g => g.groupId === groupCode) || ML_DEMO_GROUPS_SEED[0];
   const title = pageNo === 1
-    ? `ใบงาน A (หน้า 1/2) · การทดลองสมดุลไม้เมตรจริง · กลุ่ม ${groupCode}`
-    : `ใบงาน A (หน้า 2/2) · สรุปผลและอธิบายแนวคิด · กลุ่ม ${groupCode}`;
+    ? `ใบงาน A (หน้า 1/2) · กลุ่ม ${seed.groupId} · รหัสไม้เมตร ${seed.stickCode}`
+    : `ใบงาน A (หน้า 2/2) · ผลการทดลองและปรับปรุง · กลุ่ม ${seed.groupId}`;
   const bodyLines = pageNo === 1
     ? [
-        '1. ข้อมูลอุปกรณ์จริง: มวลไม้เมตร m = 280 g · จุดศูนย์กลางมวล COM = 50.0 cm',
-        '2. ตั้งจุดหมุน p = 45.0 cm · แขวนตุ้ม 100 g ที่ตำแหน่ง a = 20.0 cm',
-        '3. คาดการณ์และคำนวณ: 100(45 − 20) = 280(50 − 45) + 50(x − 45)',
-        '   → 2500 = 1400 + 50(x − 45) → x − 45 = 22 → x = 67.0 cm',
-        '4. ผลการทดลองจริงด้วยไม้เมตร: แขวนตุ้ม 50 g ที่ 67.5 cm แล้วคานสมดุล'
+        `1. มวลไม้เมตร = ${seed.massG} g · COM = ${seed.comCm.toFixed(1)} cm · จุดหมุน = ${seed.pivotCm} cm`,
+        `2. วางตุ้ม 100 g ที่ 20 cm · สมการ: 100(${seed.pivotCm}−20) = ${seed.massG}(${seed.comCm.toFixed(1)}−${seed.pivotCm}) + 50(x−${seed.pivotCm})`,
+        `3. ตำแหน่งตุ้ม 50 g ที่คำนวณได้ทางทฤษฎี: x = ${seed.calcCm} cm`,
+        `จุดเด่นกลุ่มนี้: ${seed.badge}`
       ]
     : [
-        '4. ผลต่าง 0.5 cm อาจเกิดจากการอ่านสเกลหรือจุดศูนย์กลางมวลคลาดเคลื่อน',
-        '   น้ำหนักไม้เมตรอยู่ทางขวาของจุดหมุน จึงเกิดโมเมนต์ตามเข็มนาฬิกา',
-        '5. อีกวิธีหนึ่งคือเลื่อนตุ้ม 100 g ไปที่ 22 cm และตุ้ม 50 g ไปที่ 63 cm',
-        '   ตรวจสอบสมดุลได้จาก 100(45 − 22) = 280(50 − 45) + 50(63 − 45)',
-        'แก้ไขหลังรับข้อเสนอแนะเพื่อนด้วยปากกาต่างสีโดยไม่ลบคำตอบเดิม'
+        `3. ผลการทดลองจริงด้วยไม้เมตร: สมดุลที่ ${seed.expCm} cm (ผลต่าง ${seed.diffCm} cm)`,
+        `4–5. ${seed.summary}`,
+        '6. ตรวจสอบและปรับปรุงผลงานด้วยปากกาแดง (ไม่ลบคำตอบเดิม)'
       ];
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420">
     <rect x="0" y="0" width="640" height="420" fill="#ffffff"/>
-    <rect x="14" y="14" width="612" height="392" rx="12" fill="#fcfdfb" stroke="#c8d8cc" stroke-width="2"/>
-    <rect x="28" y="26" width="584" height="44" rx="8" fill="#153f39"/>
-    <text x="44" y="53" fill="#d5ef8b" font-size="15" font-weight="700" font-family="Tahoma,sans-serif">${title}</text>
-    <rect x="28" y="80" width="584" height="30" rx="6" fill="#edf4ee" stroke="#d5e4d8"/>
-    <text x="42" y="100" fill="#51695e" font-size="12" font-family="Tahoma,sans-serif">[ภาพตัวอย่างจำลองสำหรับโหมดทดสอบกรรมการ · ปิดบังข้อมูลส่วนบุคคล]</text>
-    <rect x="28" y="124" width="584" height="256" rx="10" fill="#f7faf7" stroke="#dde7de"/>
-    ${bodyLines.map((ln, idx) => `<text x="44" y="${160 + idx * 42}" fill="#1f3831" font-size="14" font-family="Tahoma,sans-serif">${ln}</text>`).join('')}
-    <text x="596" y="394" fill="#7c8f85" font-size="11" text-anchor="end" font-family="Tahoma,sans-serif">DEMO SAMPLE · Moment Lab Classroom V2.0</text>
+    <rect x="14" y="14" width="612" height="392" rx="12" fill="#fcfdfb" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="28" y="26" width="584" height="44" rx="8" fill="#1d4ed8"/>
+    <text x="44" y="53" fill="#ffffff" font-size="14" font-weight="700" font-family="Tahoma,sans-serif">${title}</text>
+    <rect x="28" y="80" width="584" height="30" rx="6" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="42" y="100" fill="#1e3a8a" font-size="12" font-family="Tahoma,sans-serif">[ภาพสำรองออฟไลน์ · ใบงาน A เต็มรูปแบบโหลดจาก demo-assets/worksheets/]</text>
+    <rect x="28" y="124" width="584" height="256" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    ${bodyLines.map((ln, idx) => `<text x="44" y="${164 + idx * 46}" fill="#0f172a" font-size="13" font-family="Tahoma,sans-serif">${ln.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>`).join('')}
   </svg>`;
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 
 function defaultDemoState() {
   return {
-    subView: 'menu', // menu | identify | pre | group | post | report
+    version: 2,
+    subView: 'menu', // menu (8-team Aura Board + 3 Student Menus) | vote | lesson | identify | pre | group | post | report
     targetMenu: 'pre',
     identity: {
       confirmed: false,
@@ -168,6 +400,17 @@ function defaultDemoState() {
       displayLast: 'จำลองหนึ่ง',
       displayNo: 15,
       edited: false
+    },
+    board: {
+      selectedGroupId: 'G01',
+      presenterGroupId: null,
+      maskHeader: true,
+      splitOpen: false,
+      splitGroupId: 'G01',
+      splitScale: 1,
+      zoom: null, // { title, src, scale, maskHeader }
+      wrenchRevealed: false,
+      showCommentsFor: 'G01'
     },
     pre: {
       answers: {},
@@ -192,13 +435,10 @@ function defaultDemoState() {
       reviewComment: '',
       reviewSubmittedAt: null,
       reviewReceipt: null,
-      receivedFeedback: [
-        {
-          fromGroupId: 'G08',
-          stars: 3,
-          comment: 'คำนวณโมเมนต์ของแรงจากน้ำหนักไม้เมตรได้ชัดเจนมาก แนะนำให้ระบุหน่วย N·m และลูกศรทิศการหมุนบนภาพร่างเพิ่มเติม'
-        }
-      ]
+      votes: {},       // { G02: { stars, comment, receipt, submittedAt }, ... }
+      voteDrafts: {},  // { G02: { stars, comment }, ... }
+      collapsedThumbs: {}, // thumbnails shown open by default; store collapsed groupIds here
+      receivedFeedback: ML_DEMO_GROUPS_SEED[0].seedReviews.slice(0, 3)
     },
     post: {
       identityReconfirmed: false,
@@ -216,13 +456,29 @@ let demoLookupId = '90001';
 let demoEditOpen = false;
 let demoQuizTimer = null;
 
+function ensureDemoStateShape(parsed) {
+  const base = defaultDemoState();
+  if (!parsed || typeof parsed !== 'object') return base;
+  parsed.board = { ...base.board, ...(parsed.board || {}), splitOpen: false, zoom: null };
+  parsed.group = { ...base.group, ...(parsed.group || {}) };
+  if (!parsed.group.votes || typeof parsed.group.votes !== 'object') parsed.group.votes = {};
+  if (!parsed.group.voteDrafts || typeof parsed.group.voteDrafts !== 'object') parsed.group.voteDrafts = {};
+  if (!parsed.group.collapsedThumbs || typeof parsed.group.collapsedThumbs !== 'object') parsed.group.collapsedThumbs = {};
+  if (!Array.isArray(parsed.group.pages) || parsed.group.pages.length !== 2) parsed.group.pages = [null, null];
+  if (!Array.isArray(parsed.group.receivedFeedback) || !parsed.group.receivedFeedback.length) {
+    parsed.group.receivedFeedback = base.group.receivedFeedback;
+  }
+  parsed.version = 2;
+  return parsed;
+}
+
 function loadDemoState() {
   try {
     const raw = localStorage.getItem(ML_DEMO_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && parsed.identity && parsed.pre && parsed.group && parsed.post) {
-        demoState = parsed;
+        demoState = ensureDemoStateShape(parsed);
         return demoState;
       }
     }
@@ -233,9 +489,11 @@ function loadDemoState() {
 
 function saveDemoState() {
   try {
-    localStorage.setItem(ML_DEMO_STORAGE_KEY, JSON.stringify(demoState));
+    // Strip transient overlay zoom before persisting so reloads land cleanly
+    const toSave = { ...demoState, board: { ...demoState.board, zoom: null } };
+    localStorage.setItem(ML_DEMO_STORAGE_KEY, JSON.stringify(toSave));
   } catch {
-    notify('พื้นที่เก็บข้อมูลชั่วคราวในเบราว์เซอร์เต็ม แนะนำกดใช้ภาพตัวอย่างจำลองหรือล้างแคช', true);
+    notify('พื้นที่เก็บข้อมูลชั่วคราวในเบราว์เซอร์เต็ม แนะนำกดใช้ภาพตัวอย่างหรือล้างแคช', true);
   }
 }
 
@@ -245,7 +503,89 @@ function resetDemoState(silent = false) {
   demoState = defaultDemoState();
   demoLookupId = '90001';
   demoEditOpen = false;
-  if (!silent) notify('ล้างแคชโหมดทดสอบเรียบร้อยแล้ว เริ่มจำลองใหม่ตั้งแต่ต้นได้เลย');
+  if (!silent) notify('ล้างแคชโหมดทดสอบเรียบร้อยแล้ว กลับสู่ค่าเริ่มต้นทั้ง 8 กลุ่มแล้ว');
+}
+
+function getDemoGroupPages(d, gid) {
+  if (d.group.groupId === gid && (d.group.pages[0] || d.group.pages[1])) {
+    return [
+      d.group.pages[0] || demoWorksheetImgUrl(gid, 1),
+      d.group.pages[1] || demoWorksheetImgUrl(gid, 2)
+    ];
+  }
+  return [demoWorksheetImgUrl(gid, 1), demoWorksheetImgUrl(gid, 2)];
+}
+
+/**
+ * Compute live 8-team board state by merging seeded classroom reviews with
+ * any live multi-group votes cast by the evaluator in this browser session.
+ */
+function computeDemoBoard(d) {
+  const myGid = d.group.groupId || 'G01';
+  const userVotes = d.group.votes || {};
+  const userVoteKeys = Object.keys(userVotes);
+
+  const groups = ML_DEMO_GROUPS_SEED.map(seed => {
+    const isMine = seed.groupId === myGid;
+    const myVote = !isMine ? (userVotes[seed.groupId] || null) : null;
+    const reviews = seed.seedReviews.map(r => ({ ...r, isUserVote: false }));
+    if (myVote) {
+      reviews.unshift({
+        fromGroupId: myGid,
+        stars: myVote.stars,
+        comment: myVote.comment,
+        receipt: myVote.receipt,
+        isUserVote: true
+      });
+    }
+    const receivedStarsTotal = reviews.reduce((sum, r) => sum + Number(r.stars || 0), 0);
+    const pages = getDemoGroupPages(d, seed.groupId);
+    const hasCustomUpload = isMine && Boolean(d.group.pages[0] || d.group.pages[1]);
+    return {
+      ...seed,
+      isMine,
+      myVote,
+      reviews,
+      receivedReviewsCount: reviews.length,
+      receivedStarsTotal,
+      givenReviewsCount: isMine ? userVoteKeys.length : 5,
+      pages,
+      hasPage1: Boolean(pages[0]),
+      hasPage2: Boolean(pages[1]),
+      hasCustomUpload,
+      uploadStatus: 'FINALIZED'
+    };
+  });
+
+  const maxStars = Math.max(0, ...groups.map(g => g.receivedStarsTotal));
+  const sortedStars = [...new Set(groups.map(g => g.receivedStarsTotal))].sort((a, b) => b - a);
+  const runnerStars = sortedStars[1] ?? -1;
+  const topGroupIds = maxStars > 0 ? groups.filter(g => g.receivedStarsTotal === maxStars).map(g => g.groupId) : [];
+  const isTie = topGroupIds.length > 1;
+  const manualPresenter = d.board.presenterGroupId && groups.some(g => g.groupId === d.board.presenterGroupId)
+    ? d.board.presenterGroupId
+    : null;
+  const effectivePresenterGroupId = manualPresenter || (topGroupIds.length === 1 ? topGroupIds[0] : null);
+  const totalReviewsSubmitted = groups.reduce((s, g) => s + g.receivedReviewsCount, 0);
+
+  groups.forEach(g => {
+    g.isTop = maxStars > 0 && g.receivedStarsTotal === maxStars;
+    g.isRunner = !g.isTop && runnerStars > 0 && g.receivedStarsTotal === runnerStars;
+    g.isPresenter = effectivePresenterGroupId === g.groupId;
+    g.starRatio = maxStars > 0 ? g.receivedStarsTotal / maxStars : 0;
+  });
+
+  return {
+    groups,
+    maxStars,
+    topGroupIds,
+    isTie,
+    manualPresenter,
+    effectivePresenterGroupId,
+    totalReviewsSubmitted,
+    userVotedCount: userVoteKeys.length,
+    peerTotalCount: groups.length - 1
+  };
 }
 
 // Keep each simulated learner's attempts separate when switching demo IDs.
@@ -321,7 +661,7 @@ function tickDemoClock() {
   const changed = syncDemoQuizzes();
   if (view !== 'demo') return;
   const kind = demoState.subView;
-  if (changed && (['menu', 'report'].includes(kind) || demoState[kind]?.timedOut)) {
+  if (changed && (['menu', 'report', 'vote', 'lesson'].includes(kind) || demoState[kind]?.timedOut)) {
     render();
     return;
   }
@@ -353,10 +693,11 @@ function demoTimeoutNotice(label, quiz) {
 
 function demoProgressSummary(d) {
   const s1 = Boolean(d.pre.receipt);
-  const s2 = Boolean(d.group.finalized && d.group.reviewReceipt);
+  const hasVote = Boolean(d.group.reviewReceipt || Object.keys(d.group.votes || {}).length > 0);
+  const s2 = Boolean(d.group.finalized && hasVote);
   const s3 = Boolean(d.post.receipt);
   const doneCount = [s1, s2, s3].filter(Boolean).length;
-  return { s1, s2, s3, doneCount };
+  return { s1, s2, s3, hasVote, doneCount };
 }
 
 function demoGradeSummary(d) {
@@ -388,57 +729,308 @@ function demoGradeSummary(d) {
   return { preResults, postResults, preScore, postScore, pairs };
 }
 
-function renderDemoTopStrip(d) {
+function demoImgTag(src, alt, gid, pg, extraAttrs = '') {
+  const fallback = demoWorksheetSvgDataUrl(gid, pg);
+  return `<img src="${esc(src)}" alt="${esc(alt)}" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${fallback}';}" ${extraAttrs}>`;
+}
+
+function renderDemoTopStrip(d, board) {
   const prog = demoProgressSummary(d);
+  const hasAnyReport = prog.s1 || prog.s2 || prog.s3 || prog.hasVote;
   return `
     <div class="demo-bar">
       <div class="demo-bar-info">
-        <span class="pill test">DEMO · โหมดทดสอบสำหรับกรรมการ</span>
-        <span>บันทึกเฉพาะในเบราว์เซอร์ (LocalStorage) · <strong>ไม่ส่งข้อมูลเข้าฐานข้อมูลจริง</strong> · ความคืบหน้า ${prog.doneCount}/3 กิจกรรม</span>
+        <span class="pill test">DEMO · ห้องทดสอบสำหรับกรรมการ</span>
+        <span>จำลองห้องเรียนจริง 8 กลุ่มด้วยใบงาน A จริง · <strong>LocalStorage เท่านั้น ไม่เข้าฐานข้อมูลจริง</strong> · โหวตเพิ่มแล้ว ${board.userVotedCount}/${board.peerTotalCount} กลุ่ม</span>
       </div>
       <div class="actions">
-        ${(prog.s1 || prog.s2 || prog.s3) ? `<button class="button lime" data-demo-nav="report" style="min-height:36px">${icon('eye')} ดูผลสอบจำลอง</button>` : ''}
+        ${hasAnyReport ? `<button class="button lime" data-demo-nav="report" style="min-height:36px">${icon('eye')} ดูผลสอบจำลอง</button>` : ''}
         <button class="button" data-demo-action="resetDemo" style="min-height:36px">${icon('refresh')} ล้างแคช / เริ่มใหม่</button>
         <button class="button" data-action="exitDemo" style="min-height:36px">${icon('close')} ออกจากโหมดทดสอบ</button>
       </div>
     </div>
+
+    <nav class="demo-mode-tabs" aria-label="สลับมุมมองห้องทดสอบกรรมการ">
+      <button type="button" class="subtab demo-mode-tab ${d.subView === 'menu' ? 'active' : ''}" data-demo-mode="menu">
+        🏆 กระดาน 8 ทีม & ดาวออร่าสด
+        <span class="subtab-now-tag">👑 ${esc(board.topGroupIds[0] || 'G01')} (${board.maxStars}★)</span>
+      </button>
+      <button type="button" class="subtab demo-mode-tab ${d.subView === 'vote' ? 'active' : ''}" data-demo-mode="vote">
+        ⭐ โหวตดาวหลายกลุ่ม (ใบงานจริง 2 หน้า)
+        ${board.userVotedCount ? `<span class="subtab-now-tag">โหวตแล้ว ${board.userVotedCount}</span>` : ''}
+      </button>
+      <button type="button" class="subtab demo-mode-tab ${d.subView === 'group' ? 'active' : ''}" data-demo-mode="group">
+        ${icon('users')} มุมมองนักเรียน: งานกลุ่ม 4 ขั้น
+      </button>
+      <button type="button" class="subtab demo-mode-tab ${d.subView === 'lesson' ? 'active' : ''}" data-demo-mode="lesson">
+        📖 แผนการสอน 5E+POE & ภาพกิจกรรม
+      </button>
+    </nav>
   `;
+}
+
+function renderDemoOverlays(d, board) {
+  const darkProj = mlIsDark();
+  let splitHtml = '';
+  if (d.board.splitOpen) {
+    const sel = board.groups.find(g => g.groupId === d.board.splitGroupId) || board.groups[0];
+    const scale = Math.max(1, Math.min(2.5, Number(d.board.splitScale) || 1));
+    const maskOn = Boolean(d.board.maskHeader);
+    splitHtml = `
+      <div class="ws-fullscreen-overlay" id="demoSplitOverlay">
+        <div class="ws-fs-bar">
+          <div class="ws-fs-title">
+            <span class="pill ${sel.isTop ? 'warn' : 'open'}" style="font-size:0.95rem;padding:6px 14px">${sel.isTop ? '👑 ' : ''}กลุ่ม ${esc(sel.groupId)} · ${esc(sel.stickCode)}</span>
+            ${renderYellowStarsBadge(sel.receivedStarsTotal)}
+            <div class="ws-fs-switcher">
+              ${board.groups.map(g => `
+                <button type="button" class="ws-switch-chip ${sel.groupId === g.groupId ? 'active' : ''} ${g.isTop ? 'aura-chip' : ''}" data-demo-split-switch="${esc(g.groupId)}">
+                  ${g.isTop ? '👑' : ''}${esc(g.groupId)} <span class="ystar-chip-stars">★</span>(${g.receivedStarsTotal})
+                </button>
+              `).join('')}
+            </div>
+          </div>
+          <div class="ws-fs-actions">
+            <div class="zoom-toolbar" style="margin-bottom:0">
+              <button type="button" class="button" data-demo-split-step="-0.25" style="min-height:34px;padding:4px 10px">−</button>
+              ${[1, 1.5, 2, 2.5].map(sc => `<button type="button" class="button ${Math.abs(scale - sc) < 0.05 ? 'primary' : 'ghost'}" data-demo-split-scale="${sc}" style="min-height:34px;padding:4px 9px;font-size:0.8rem">${Math.round(sc * 100)}%</button>`).join('')}
+              <button type="button" class="button" data-demo-split-step="0.25" style="min-height:34px;padding:4px 10px">+</button>
+            </div>
+            <button type="button" class="button ${maskOn ? 'lime' : 'ghost'}" data-demo-action="toggleDemoMask" style="min-height:36px">${maskOn ? 'ปิดแถบชื่อ: เปิด' : 'ปิดแถบชื่อ: ปิด'}</button>
+            <button type="button" class="button ghost" data-action="toggleTheme" style="min-height:36px">${icon(darkProj ? 'sun' : 'moon')}</button>
+            <button type="button" class="button primary" data-demo-action="closeDemoSplit" style="min-height:36px">${icon('close')} ปิดเต็มจอ (Esc)</button>
+          </div>
+        </div>
+        <div class="demo-split-caption">
+          <strong>แนวคำตอบกลุ่ม ${esc(sel.groupId)}:</strong> ${esc(sel.summary)} · <span class="muted">${maskOn ? 'แถบปิดบังข้อมูลส่วนบุคคลบนหัวใบงานเปิดอยู่ (กด "ปิดแถบชื่อ: เปิด" ด้านบนเพื่อลองเปรียบเทียบ)' : 'กำลังแสดงส่วนหัวใบงานจำลอง (ปลอดข้อมูลส่วนบุคคลจริง)'}</span>
+        </div>
+        <div class="ws-split-stage">
+          ${[1, 2].map(pg => {
+            const imgUrl = sel.pages[pg - 1];
+            const showMask = maskOn && pg === 1;
+            return `
+              <section class="ws-split-pane">
+                <div class="ws-pane-head">
+                  <strong>ใบงาน A · หน้า ${pg} (${pg === 1 ? 'ด้านซ้าย · แผนภาพแรงและคำนวณ' : 'ด้านขวา · ทดลอง อธิบาย ประยุกต์ และแก้ปากกาแดง'})</strong>
+                  <button type="button" class="button" data-demo-zoom-group="${esc(sel.groupId)}" data-demo-zoom-page="${pg}" style="min-height:32px;padding:4px 10px;font-size:0.8rem">🔍 ซูมเฉพาะหน้า ${pg}</button>
+                </div>
+                <div class="ws-pane-body ${scale > 1.01 ? 'is-zoomed' : ''}">
+                  ${scale > 1.01
+                    ? `<div class="ws-pane-zoom-canvas" style="width:${Math.round(scale * 100)}%;position:relative">${demoImgTag(imgUrl, `ใบงาน A กลุ่ม ${sel.groupId} หน้า ${pg}`, sel.groupId, pg, `data-demo-zoom-group="${esc(sel.groupId)}" data-demo-zoom-page="${pg}" title="แตะเพื่อซูมเฉพาะหน้านี้"`)}${showMask ? '<div class="privacy-mask-bar demo-ws-mask">ปิดบังส่วนชื่อและเลขที่สมาชิกกลุ่มบนหัวใบงาน</div>' : ''}</div>`
+                    : `<div class="ws-pane-img-wrap">${demoImgTag(imgUrl, `ใบงาน A กลุ่ม ${sel.groupId} หน้า ${pg}`, sel.groupId, pg, `data-demo-zoom-group="${esc(sel.groupId)}" data-demo-zoom-page="${pg}" title="แตะเพื่อซูมเฉพาะหน้านี้"`)}${showMask ? '<div class="privacy-mask-bar demo-ws-mask">ปิดบังส่วนชื่อและเลขที่สมาชิกกลุ่มบนหัวใบงาน</div>' : ''}</div>`}
+                </div>
+              </section>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  let zoomHtml = '';
+  if (d.board.zoom) {
+    const z = d.board.zoom;
+    const zScale = Math.max(1, Math.min(2.5, Number(z.scale) || 1));
+    zoomHtml = `
+      <div class="ws-zoom-overlay" id="demoZoomOverlay">
+        <div class="ws-zoom-bar">
+          <strong class="ws-zoom-title">${esc(z.title)}</strong>
+          <div class="zoom-toolbar">
+            <button type="button" class="button ghost" data-demo-zoom-step="-0.25" style="min-height:36px">−</button>
+            ${[1, 1.5, 2, 2.5].map(sc => `<button type="button" class="button ${Math.abs(zScale - sc) < 0.05 ? 'primary' : 'ghost'}" data-demo-zoom-scale="${sc}" style="min-height:36px">${Math.round(sc * 100)}%</button>`).join('')}
+            <button type="button" class="button ghost" data-demo-zoom-step="0.25" style="min-height:36px">+</button>
+            ${z.canMask ? `<button type="button" class="button ${z.maskHeader ? 'lime' : 'ghost'}" data-demo-action="toggleDemoMask" style="min-height:36px">${z.maskHeader ? 'ปิดแถบชื่อ: เปิด' : 'ปิดแถบชื่อ: ปิด'}</button>` : ''}
+            <button type="button" class="button lime" data-demo-action="closeDemoZoom" style="min-height:36px">${icon('close')} ปิดซูม (Esc)</button>
+          </div>
+        </div>
+        <div class="ws-zoom-stage">
+          <div class="ws-zoom-canvas" style="width:${Math.round(zScale * 100)}%">
+            <img src="${esc(z.src)}" alt="${esc(z.title)}">
+            ${z.maskHeader ? '<div class="privacy-mask-bar demo-ws-mask">ปิดบังส่วนชื่อและเลขที่สมาชิกกลุ่มบนหัวใบงาน</div>' : ''}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  return splitHtml + zoomHtml;
 }
 
 function renderDemoView() {
   if (!demoState) loadDemoState();
   syncDemoQuizzes();
   const d = demoState;
-  const top = renderDemoTopStrip(d);
+  const board = computeDemoBoard(d);
+  const top = renderDemoTopStrip(d, board);
   let body = '';
 
-  if (d.subView === 'identify') body = renderDemoIdentify(d);
+  if (d.subView === 'vote') body = renderDemoVoteView(d, board);
+  else if (d.subView === 'lesson') body = renderDemoLessonGuide(d, board);
+  else if (d.subView === 'identify') body = renderDemoIdentify(d);
   else if (d.subView === 'pre') body = renderDemoPre(d);
-  else if (d.subView === 'group') body = renderDemoGroup(d);
+  else if (d.subView === 'group') body = renderDemoGroup(d, board);
   else if (d.subView === 'post') body = renderDemoPost(d);
-  else if (d.subView === 'report') body = renderDemoReport(d);
-  else body = renderDemoMenu(d);
+  else if (d.subView === 'report') body = renderDemoReport(d, board);
+  else body = renderDemoMenu(d, board);
 
-  return `${top}${body}${footerHtml()}`;
+  const overlays = renderDemoOverlays(d, board);
+  document.body.classList.toggle('ws-fs-open', Boolean(d.board.splitOpen || d.board.zoom));
+  return `${top}${body}${overlays}${footerHtml()}`;
 }
 
-function renderDemoMenu(d) {
+/**
+ * Default /#demo landing screen:
+ * IMMEDIATELY presents the Live 8-Team Golden Aura Board + 2-page Real Worksheet A Preview,
+ * followed by the 3 Student Activity Menus (#demoPrimaryMenus) for full 1-period simulation.
+ */
+function renderDemoMenu(d, board) {
   const prog = demoProgressSummary(d);
   const id = d.identity;
+  const sel = board.groups.find(g => g.groupId === d.board.selectedGroupId) || board.groups[0];
+  const maskOn = Boolean(d.board.maskHeader);
+
   return `
-    <div style="margin-bottom:18px">
-      <h1>ห้องทดสอบระบบ · จำลองมุมมองนักเรียนครบ 1 คาบ</h1>
-      <p class="muted" style="font-size:13px;margin-top:4px">กรรมการสามารถทดลองกดทุกเมนูได้ทันทีโดยไม่ต้องรอครูเปิดเฟส ระบบจะแสดงผลสอบจริงและตารางเปรียบเทียบก่อน–หลังให้ตรวจสอบทันทีหลังส่ง</p>
+    <section class="panel presenter-panel demo-live-board-panel" id="demoAuraBoardPanel">
+      <div class="panel-header">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+            <span class="pill open">มุมมองครู & จอฉาย · ขั้นที่ 3 อธิบายและลงข้อสรุป</span>
+            <span class="pill test">ใบงาน A จริง 2 หน้าครบ 8/8 กลุ่ม</span>
+          </div>
+          <h2>🏆 กระดานงานกลุ่มทั้ง 8 ทีม & ดาวออร่าสด (จำลองห้องเรียนจริง)</h2>
+          <p>ทุกกลุ่มอัปโหลดใบงาน A จริง 2 หน้าที่มีเฉลยแตกต่างกัน · <strong>กลุ่มที่ได้ดาวเยอะที่สุดจะเปล่งแสงออร่าสีทองสว่างที่สุด 👑</strong> · ลองกดโหวตดาวให้ <strong>G03 (+3 ดาว)</strong> เพื่อดูแสงออร่าสลับกลุ่มแบบสดได้ทันที!</p>
+        </div>
+        <div class="actions">
+          <button type="button" class="button primary" data-demo-nav="vote">⭐ ทดลองโหวตดาวหลายกลุ่ม</button>
+          <button type="button" class="button ${maskOn ? 'lime' : ''}" data-demo-action="toggleDemoMask">${maskOn ? 'ปิดแถบชื่อหัวกระดาษ: เปิด' : 'ปิดแถบชื่อหัวกระดาษ: ปิด'}</button>
+          ${board.isTie ? `<button type="button" class="button" data-demo-action="pickRandomDemoTop">🎲 สุ่มตัวแทนจากกลุ่มดาวสูงสุด</button>` : ''}
+          ${board.effectivePresenterGroupId ? `<button type="button" class="button" data-demo-open-split="${esc(board.effectivePresenterGroupId)}">${icon('screen')} ฉาย 2 หน้าเต็มจอ (${esc(board.effectivePresenterGroupId)})</button>` : ''}
+        </div>
+      </div>
+
+      <div class="panel-body">
+        <div class="inline-notice aura-banner" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div>
+            ${board.manualPresenter
+              ? `<strong>👑 ตัวแทนพรีเซนต์ที่เลือกไว้: กลุ่ม ${esc(board.manualPresenter)}</strong> (กลุ่มดาวออร่าสูงสุดตอนนี้ ${renderYellowStarsBadge(board.maxStars, true)}: ${esc(board.topGroupIds.join(', '))})`
+              : board.isTie
+                ? `<strong>👑 ดาวออร่าสูงสุด ${renderYellowStarsBadge(board.maxStars, true)} เสมอกัน ${board.topGroupIds.length} กลุ่ม (${esc(board.topGroupIds.join(', '))})!</strong> — การ์ดเปล่งแสงออร่าสีทองพร้อมกัน กด “สุ่มตัวแทน” หรือเลือกฉายได้ทันที`
+                : `<strong>👑 กลุ่มดาวออร่าสูงสุดตอนนี้: กลุ่ม ${esc(board.topGroupIds[0])} ${renderYellowStarsBadge(board.maxStars)}</strong> — สว่างที่สุดบนกระดานและได้รับเลือกเป็นตัวแทนนำเสนอหน้าชั้นเรียน!`}
+          </div>
+          <span class="muted" style="font-size:0.8rem;font-weight:700">ส่งภาพครบ 8/8 กลุ่ม · รีวิวรวม ${board.totalReviewsSubmitted} รายการ</span>
+        </div>
+
+        <div class="team-board-grid" id="demoTeamBoardGrid">
+          ${board.groups.map(g => {
+            const glowStyle = !g.isTop && g.starRatio >= 0.78
+              ? `style="--runner-glow:${((g.starRatio - 0.5) * 0.45).toFixed(2)}"`
+              : '';
+            return `
+              <article class="team-card ${g.isTop ? 'aura-leader' : (g.isRunner ? 'demo-runner-glow' : '')} ${g.isPresenter ? 'is-chosen' : ''} ${sel.groupId === g.groupId ? 'is-selected' : ''} has-work" data-demo-team-card="${esc(g.groupId)}" ${glowStyle}>
+                ${g.isTop ? `<div class="aura-crown-ribbon">👑 ดาวสูงสุดตอนนี้!</div>` : (g.isRunner ? `<div class="demo-runner-tag">✨ รองอันดับ 1 · ลองโหวตแซงได้!</div>` : '')}
+                <div class="team-card-head">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <strong class="team-card-id">${esc(g.groupId)}</strong>
+                    ${g.isPresenter ? `<span class="pill open">⭐ พรีเซนต์</span>` : ''}
+                    ${g.isMine ? `<span class="pill test">กลุ่มของคุณ</span>` : ''}
+                  </div>
+                  <small class="muted" style="font-weight:700;white-space:nowrap;flex-shrink:0">${esc(g.stickCode)}</small>
+                </div>
+                <div class="team-star-row">${renderYellowStarsBadge(g.receivedStarsTotal)}</div>
+                <div class="team-card-meta">
+                  <span class="demo-physics-chip">จุดหมุน ${g.pivotCm} cm → คำนวณ ${esc(g.calcCm)} cm</span>
+                  <small class="muted" style="font-size:0.74rem;line-height:1.4">${esc(g.badge)}</small>
+                  <div class="team-page-chips">
+                    <span class="page-chip ok">หน้า 1 ✓</span>
+                    <span class="page-chip ok">หน้า 2 ✓</span>
+                  </div>
+                </div>
+                <div class="team-card-stats">
+                  <span>ได้รับ <strong>${g.receivedReviewsCount}</strong> รีวิว</span>
+                  <span class="${g.myVote ? 'vote-done-tag' : 'muted'}">${g.isMine ? 'กลุ่มเรา' : (g.myVote ? `โหวตแล้ว ${'★'.repeat(g.myVote.stars)}` : 'ยังไม่โหวต')}</span>
+                </div>
+                <div class="team-card-actions">
+                  <button type="button" class="button primary team-split-btn" data-demo-open-split="${esc(g.groupId)}">${icon('screen')} แสดง 2 ใบงานเต็มจอ</button>
+                  <button type="button" class="button ${sel.groupId === g.groupId ? 'active' : ''} team-preview-btn" data-demo-select-board="${esc(g.groupId)}">${icon('eye')} ${sel.groupId === g.groupId ? 'กำลังดู 2 หน้าด้านล่าง' : 'ดูใบงาน 2 หน้า & รีวิว'}</button>
+                  <button type="button" class="tiny team-pres-btn" data-demo-set-presenter="${esc(g.groupId)}">${g.isPresenter ? '✓ เลือกพรีเซนต์แล้ว' : '⭐ ตั้งพรีเซนต์'}</button>
+                </div>
+              </article>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="demo-selected-stage" id="demoSelectedPreview">
+          <div class="proj-selected-head" style="margin-top:20px">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <h2 class="proj-accent-title" style="margin:0">ผลงานใบงาน A จริง · กลุ่ม ${esc(sel.groupId)} ${sel.isTop ? '👑' : ''}</h2>
+              ${renderYellowStarsBadge(sel.receivedStarsTotal)}
+              <span class="pill test">${esc(sel.badge)}</span>
+            </div>
+            <div class="actions">
+              ${!sel.isMine ? `<button type="button" class="button lime" data-demo-nav="vote">⭐ โหวตดาวให้กลุ่ม ${esc(sel.groupId)} / กลุ่มอื่น</button>` : ''}
+              <button type="button" class="button primary" data-demo-open-split="${esc(sel.groupId)}">${icon('screen')} ขยาย 2 ใบงานเต็มจอ (ซ้าย–ขวา)</button>
+            </div>
+          </div>
+          <p class="muted" style="font-size:0.86rem;margin:6px 0 12px">
+            <strong>สรุปเฉลยกลุ่ม ${esc(sel.groupId)}:</strong> ${esc(sel.summary)} · แตะที่ภาพเพื่อซูมอ่านลายมือและสมการได้ถึง 250%
+          </p>
+
+          <div class="projection-group-grid">
+            ${[1, 2].map(pg => `
+              <div class="upload-slot proj-group-slot">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <strong class="proj-group-slot-title">ใบงาน A · หน้า ${pg} (${pg === 1 ? 'ตารางข้อมูล · FBD · สมการ' : 'ทดลอง · อธิบาย · ข้อ 5–6 ปากกาแดง'})</strong>
+                  <button type="button" class="tiny" data-demo-zoom-group="${esc(sel.groupId)}" data-demo-zoom-page="${pg}">🔍 ซูมหน้า ${pg}</button>
+                </div>
+                <div class="upload-preview-wrap proj-group-preview demo-ws-preview-wrap">
+                  ${demoImgTag(sel.pages[pg - 1], `ใบงาน A จริง กลุ่ม ${sel.groupId} หน้า ${pg}`, sel.groupId, pg, `data-demo-zoom-group="${esc(sel.groupId)}" data-demo-zoom-page="${pg}" title="แตะเพื่อขยายดูความชัด"`)}
+                  ${maskOn && pg === 1 ? '<div class="privacy-mask-bar demo-ws-mask">ปิดบังส่วนชื่อและเลขที่สมาชิกกลุ่มบนหัวใบงาน</div>' : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="demo-reviews-strip">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <strong>💬 ข้อเสนอแนะทางฟิสิกส์ที่กลุ่ม ${esc(sel.groupId)} ได้รับ (${sel.receivedReviewsCount} รีวิว · รวม ${sel.receivedStarsTotal} ดาวเหลือง)</strong>
+              <button type="button" class="tiny" data-demo-nav="vote">ดูทุกกลุ่มและลองโหวตเพิ่ม →</button>
+            </div>
+            <div class="demo-review-pills">
+              ${sel.reviews.slice(0, 4).map(r => `
+                <div class="demo-review-item ${r.isUserVote ? 'is-user-vote' : ''}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                    <strong>จาก ${esc(r.fromGroupId)}${r.isUserVote ? ' (โหวตของคุณ!)' : ''}</strong>
+                    <span class="ystar-inline">${'★'.repeat(r.stars)}${'☆'.repeat(3 - r.stars)}</span>
+                  </div>
+                  <p>${esc(r.comment)}</p>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="demo-callout-strip">
+      <div>
+        <strong>📖 เชื่อมโยงกับแผนการจัดการเรียนรู้ 5E + POE (60 นาที · ไม้เมตรจริง + ฐานรองกล่องลวดเย็บกระดาษ)</strong>
+        <p class="muted" style="font-size:0.84rem;margin:3px 0 0">ชมภาพชุดอุปกรณ์จริง กติกาเส้นขีดกึ่งกลางสัน แผนภาพ FBD 3 โมเมนต์ และทดลองกดเฉลยประแจ 10 cm vs 20 cm ได้ในแท็บแผนการสอน</p>
+      </div>
+      <button type="button" class="button" data-demo-nav="lesson">📖 เปิดดูภาพกิจกรรม & แผนการสอน ${icon('arrow')}</button>
+    </div>
+
+    <div class="section-divider" style="margin-top:24px">
+      <span>🎯 ทดลองระบบมุมมองนักเรียนครบ 1 คาบ (3 กิจกรรมหลัก · เหมือนหน้าจอมือถือนักเรียนจริง)</span>
+      <span>ความคืบหน้า ${prog.doneCount}/3 กิจกรรม</span>
     </div>
 
     ${id.confirmed ? `
-      <div class="inline-notice" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div class="inline-notice" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
         <span>ผู้เรียนจำลองปัจจุบัน: <strong>${esc(id.displayFirst)} ${esc(id.displayLast)}</strong> (เลขที่ ${id.displayNo} · รหัส ${esc(id.studentId)} · ห้องทดสอบ)</span>
         <button class="tiny" data-demo-nav="identify" style="font-size:12px">แก้ไข / ทดลองหน้ายืนยันตัวตน</button>
       </div>
     ` : `
-      <div class="inline-notice" style="margin-bottom:18px">
-        <strong>แนะนำลำดับการทดสอบ:</strong> เริ่มกด <strong>1. Precheck + Predict</strong> → ระบบจะพาเข้าหน้ายืนยันตัวตนด้วยรหัส 5 หลักจำลอง (` + '`90001`' + `) ก่อน แล้วทำต่อเนื่องไปจนถึง <strong>2. งานกลุ่ม</strong> และ <strong>3. Postcheck + Exit Ticket</strong>
+      <div class="inline-notice" style="margin-bottom:16px">
+        <strong>ทดลองบทบาทนักเรียน:</strong> แตะ <strong>1. Precheck + Predict</strong> (ใช้รหัส 5 หลักจำลอง <code>90001</code>) → <strong>2. งานกลุ่ม</strong> (อัปโหลดใบงาน A 2 หน้า & โหวตหลายกลุ่ม) → <strong>3. Postcheck + Exit Ticket</strong> เพื่อดูตารางเปรียบเทียบก่อน–หลัง (00/01/10/11)
       </div>
     `}
 
@@ -449,7 +1041,7 @@ function renderDemoMenu(d) {
           <span class="pill ${prog.s1 ? 'done' : 'open'}">${prog.s1 ? 'ส่งแล้ว · ดูผลได้' : 'ขั้นที่ 1 · เปิดทดลอง'}</span>
         </div>
         <h2>1. Precheck + Predict</h2>
-        <p>ก่อนเรียน 3 ข้อและทายข้อ 4 พร้อมเหตุผล มีเวลา ${mlLessonTime('PRE_OPEN')} เมื่อเปิดโจทย์ หมดเวลาแล้วระบบส่งให้อัตโนมัติ</p>
+        <p>ก่อนเรียน 3 ข้อและทายข้อ 4 พร้อมเหตุผล มีเวลา ${mlLessonTime('PRE_OPEN')} เมื่อเปิดโจทย์ พร้อมแบบจำลองคานโต้ตอบหลังส่ง</p>
         <span class="menu-cta">${prog.s1 ? 'ดูใบยืนยันและผลสอบจำลอง' : 'เริ่มทำ Precheck + Predict'} ${icon('arrow')}</span>
       </button>
 
@@ -458,8 +1050,8 @@ function renderDemoMenu(d) {
           <span class="menu-icon">${icon('users')}</span>
           <span class="pill ${prog.s2 ? 'done' : 'open'}">${prog.s2 ? 'ครบทุกขั้นแล้ว' : 'ขั้นที่ 2 · เปิดทดลอง'}</span>
         </div>
-        <h2>2. งานกลุ่ม (Mock ครบวงจร)</h2>
-        <p>ในคาบลงทะเบียนและทำใบงาน A ${mlLessonTime('GROUP_REGISTER')} ส่งภาพ 2 หน้า ${mlLessonTime('GROUP_UPLOAD')} ประเมินเพื่อนและโหวตดาว ${mlLessonTime('PEER_REVIEW')}</p>
+        <h2>2. งานกลุ่ม (ใบงาน A จริง 2 หน้า)</h2>
+        <p>ลงทะเบียนกลุ่ม ${mlLessonTime('GROUP_REGISTER')} ส่งภาพใบงาน A จริง 2 หน้า ${mlLessonTime('GROUP_UPLOAD')} โหวตดาวพร้อมกันทั้ง 8 กลุ่ม ${mlLessonTime('PEER_REVIEW')}</p>
         <span class="menu-cta">${prog.s2 ? 'ดูหลักฐานงานกลุ่มและการประเมิน' : 'เข้าทดลองงานกลุ่ม'} ${icon('arrow')}</span>
       </button>
 
@@ -469,20 +1061,247 @@ function renderDemoMenu(d) {
           <span class="pill ${prog.s3 ? 'done' : 'open'}">${prog.s3 ? 'ส่งแล้ว · ดูผลรวมได้' : 'ขั้นที่ 3 · เปิดทดลอง'}</span>
         </div>
         <h2>3. Postcheck + Exit Ticket</h2>
-        <p>หลังเรียน 4 ข้อและสะท้อนการเรียนรู้ 2 ข้อ มีเวลา ${mlLessonTime('POST_OPEN')} เมื่อเปิดโจทย์ หมดเวลาแล้วระบบส่งให้อัตโนมัติ</p>
+        <p>หลังเรียน 4 ข้อและสะท้อนการเรียนรู้ 2 ข้อ มีเวลา ${mlLessonTime('POST_OPEN')} พร้อมสรุปตารางจับคู่ก่อน–หลังทันที</p>
         <span class="menu-cta">${prog.s3 ? 'ดูผลสอบและเปรียบเทียบก่อน–หลัง' : 'เริ่มทำ Postcheck + Exit Ticket'} ${icon('arrow')}</span>
       </button>
     </div>
 
-    <div class="inline-notice" style="margin-top:18px;font-size:13px">
-      <strong>ใบงาน B บนกระดาษ · ${mlLessonTime('B_PRACTICE')}</strong> เริ่มข้อ 1 ด้วยเลขที่ของตนเอง ปรึกษาเพื่อนได้ ทำให้ครบ 3 ข้อแล้วส่งคาบหน้า ครูจับเวลาใบงานด้วยนาฬิกาแยก
+    <div class="inline-notice" style="margin-top:16px;font-size:13px">
+      <strong>ใบงาน B บนกระดาษ · ${mlLessonTime('B_PRACTICE')}</strong> เริ่มข้อ 1 ด้วยเลขที่ของตนเอง (โจทย์แปรผันตามเลขที่ n เพื่อป้องกันการลอก) ปรึกษาเพื่อนได้ ทำให้ครบ 3 ข้อแล้วส่งคาบหน้า
     </div>
 
-    ${(prog.s1 || prog.s2 || prog.s3) ? `
+    ${(prog.s1 || prog.s2 || prog.s3 || prog.hasVote) ? `
       <div class="btn-row" style="justify-content:center;margin-top:20px">
         <button class="button primary" data-demo-nav="report">${icon('eye')} เปิดหน้ารายงานผลทดสอบจำลองฉบับเต็ม (Pre ↔ Post + งานกลุ่ม)</button>
       </div>
     ` : ''}
+  `;
+}
+
+/**
+ * Shared All-Groups Multi-Group Peer Voting Gallery (used both in top tab "⭐ โหวตดาวหลายกลุ่ม"
+ * and in Group Step 2.3 "ประเมินกลุ่มเพื่อน").
+ */
+function renderDemoPeerGalleryContent(d, board, isStandalone = false) {
+  const myGid = d.group.groupId || 'G01';
+  const primaryTarget = myGid === 'G02' ? 'G03' : 'G02';
+  d.group.peerTargetId = primaryTarget;
+
+  return `
+    <div class="peer-gallery-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+          <span class="pill open">มุมมองนักเรียน · โหวตดาวพร้อมกันทั้ง 8 กลุ่ม</span>
+          <span class="pill test">กลุ่มของคุณ: ${esc(myGid)} (โหวตกลุ่มอื่นได้ ${board.peerTotalCount} กลุ่ม)</span>
+        </div>
+        <h1>ประเมินผลงานใบงาน A ทุกกลุ่ม & โหวตดาวสด</h1>
+        <p>ตรวจใบงาน A จริงทั้ง <strong>2 หน้า</strong> ของเพื่อนหลาย ๆ กลุ่มพร้อมกันในหน้าเดียว กดให้ <strong>1–3 ดาว + เหตุผลทางฟิสิกส์</strong> แล้วสังเกตแถบผู้นำด้านล่างอัปเดตและย้ายแสงออร่าสีทองทันที!</p>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <span class="pill ${board.userVotedCount === board.peerTotalCount ? 'done' : 'open'}">คุณโหวตแล้ว ${board.userVotedCount} / ${board.peerTotalCount} กลุ่ม</span>
+        <button type="button" class="button primary" data-demo-nav="menu">🏆 ดูกระดานดาวออร่าสด</button>
+      </div>
+    </div>
+
+    <div class="demo-live-leader-strip ${board.isTie ? 'is-tie' : ''}">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="aura-crown-ribbon">👑 ผู้นำดาวออร่าสด</span>
+        <strong>${board.isTie ? `เสมอกัน: ${esc(board.topGroupIds.join(' & '))}` : `กลุ่ม ${esc(board.topGroupIds[0])}`}</strong>
+        ${renderYellowStarsBadge(board.maxStars, true)}
+      </div>
+      <div class="demo-mini-ranks">
+        ${board.groups.map(g => `
+          <button type="button" class="ws-switch-chip ${g.isTop ? 'aura-chip' : ''}" data-demo-open-split="${esc(g.groupId)}" title="คลิกเพื่อดูใบงาน 2 หน้าเต็มจอของกลุ่ม ${esc(g.groupId)}">
+            ${g.isTop ? '👑' : ''}${esc(g.groupId)} ★${g.receivedStarsTotal}
+          </button>
+        `).join('')}
+      </div>
+    </div>
+
+    <div class="inline-notice" style="margin-bottom:14px;font-size:0.84rem">
+      <strong>💡 ลองทดสอบการแซงอันดับดาวสด:</strong> ตอนนี้ <strong>G01</strong> นำอยู่ที่ <strong>18 ดาว</strong> และ <strong>G03</strong> ตามอยู่ที่ <strong>16 ดาว</strong> — ลองกดให้ <strong>3 ดาวแก่กลุ่ม G03</strong> ด้านล่าง เพื่อดู G03 พุ่งขึ้น <strong>19 ดาว</strong> และแย่งแสงออร่าสีทอง + มงกุฎ 👑 ไปครองทันที! (หรือให้ 2 ดาวเพื่อดูสถานะเสมอกัน)
+    </div>
+
+    <div class="peer-gallery-grid" id="demoPeerGalleryGrid">
+      ${board.groups.map(g => {
+        const gid = g.groupId;
+        const isPrimary = gid === primaryTarget;
+        const draft = (d.group.voteDrafts || {})[gid] || { stars: 0, comment: '' };
+        const showInline = !d.group.collapsedThumbs?.[gid];
+        const statusPill = g.isMine
+          ? '<span class="pill open">กลุ่มของคุณ</span>'
+          : g.myVote
+            ? `<span class="pill done">✓ โหวตแล้ว ${'★'.repeat(g.myVote.stars)}</span>`
+            : '<span class="pill open">ส่งครบ 2 หน้า</span>';
+        return `
+          <article class="peer-gallery-card ${g.isMine ? 'is-mine' : ''} ${g.myVote ? 'is-voted' : ''} ${g.isTop ? 'demo-gallery-leader' : ''}" data-demo-gallery-card="${esc(gid)}">
+            <div class="peer-gallery-card-head">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <strong>กลุ่ม ${esc(gid)}</strong>
+                ${g.isTop ? '<span class="pill warn">👑 ดาวสูงสุด</span>' : ''}
+                ${isPrimary && !g.isMine ? '<span class="pill test">คู่หลัก</span>' : ''}
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                ${renderYellowStarsBadge(g.receivedStarsTotal, true)}
+                ${statusPill}
+              </div>
+            </div>
+
+            <div class="demo-gallery-summary">
+              <span class="demo-physics-chip">จุดหมุน ${g.pivotCm} cm · ${g.massG} g → ${esc(g.calcCm)} cm</span>
+              <span>${esc(g.badge)}</span>
+            </div>
+
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="button primary" data-demo-open-split="${esc(gid)}" style="min-height:38px;padding:6px 12px;font-size:0.82rem">${icon('screen')} ดู 2 ใบงานเต็มจอ & ซูม</button>
+              <button type="button" class="button" data-demo-toggle-thumbs="${esc(gid)}" style="min-height:38px;padding:6px 10px;font-size:0.82rem">${icon('eye')} ${showInline ? 'ซ่อนภาพย่อ' : 'แสดงภาพย่อ 2 หน้า'}</button>
+            </div>
+
+            ${showInline ? `
+              <div class="peer-gallery-inline-imgs">
+                ${[1, 2].map(pg => `
+                  <div class="peer-gallery-thumb">
+                    <small class="muted">ใบงาน A · หน้า ${pg}</small>
+                    ${demoImgTag(g.pages[pg - 1], `ผลงานกลุ่ม ${gid} หน้า ${pg}`, gid, pg, `data-demo-zoom-group="${esc(gid)}" data-demo-zoom-page="${pg}" title="แตะเพื่อขยายดูความชัด"`)}
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            ${g.isMine ? `
+              <p class="muted" style="font-size:0.84rem;margin:2px 0">นี่คือกลุ่มของคุณ (${esc(myGid)}) — ระบบป้องกันไม่ให้โหวตให้กลุ่มตนเองเหมือนในห้องเรียนจริง · กดดู 2 ใบงานเต็มจอด้านบนได้</p>
+            ` : g.myVote ? `
+              <div class="receipt" style="margin:4px 0 0;padding:10px 12px;max-width:none;font-size:0.85rem">
+                <strong>✓ ส่งดาวให้กลุ่ม ${esc(gid)} แล้ว</strong> · ${'★'.repeat(g.myVote.stars)}${'☆'.repeat(3 - g.myVote.stars)} (${g.myVote.stars} ดาว)<br>
+                เหตุผล: ${esc(g.myVote.comment)}<br>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap">
+                  <small class="muted">รหัสอ้างอิง: ${esc(g.myVote.receipt)}</small>
+                  <button type="button" class="tiny" data-demo-edit-vote="${esc(gid)}">ทดลองแก้ดาว/คอมเมนต์</button>
+                </div>
+              </div>
+            ` : `
+              <form class="gallery-vote-form" data-demo-vote-form="${esc(gid)}" ${isPrimary ? 'id="demoPeerReviewForm"' : ''}>
+                <div class="gallery-star-row">
+                  ${[1, 2, 3].map(st => `
+                    <button type="button" class="gallery-star-btn ${draft.stars === st ? 'active' : ''}" data-demo-vote-group="${esc(gid)}" data-demo-vote-stars="${st}" ${isPrimary ? `data-demo-stars="${st}"` : ''}>
+                      <span class="g-stars">${'★'.repeat(st)}</span>
+                      <span>${st} ดาว</span>
+                    </button>
+                  `).join('')}
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                  <small class="muted">เหตุผลทางฟิสิกส์ให้กลุ่ม ${esc(gid)}</small>
+                  <button type="button" class="tiny" data-demo-quick-comment="${esc(gid)}">เติมตัวอย่างเหตุผล</button>
+                </div>
+                <textarea class="field gallery-comment-input" data-demo-vote-comment="${esc(gid)}" ${isPrimary ? 'id="demoReviewComment"' : ''} rows="2" maxlength="300" placeholder="เช่น คำนวณโมเมนต์น้ำหนักไม้เมตรและวาด FBD ชัดเจน" required>${esc(draft.comment || '')}</textarea>
+                <button type="submit" class="button primary" style="min-height:42px" ${isPrimary ? 'id="demoSubmitReviewBtn"' : ''}>${icon('send')} ส่งดาวให้กลุ่ม ${esc(gid)}</button>
+              </form>
+            `}
+          </article>
+        `;
+      }).join('')}
+    </div>
+
+    ${isStandalone ? `
+      <div class="btn-row" style="justify-content:center;margin-top:20px">
+        <button type="button" class="button primary" data-demo-nav="menu">🏆 กลับดูกระดาน 8 ทีม & ดาวออร่าสด</button>
+        <button type="button" class="button" data-demo-menu="group">ไปหน้างานกลุ่ม 4 ขั้นตอน (อัปโหลดภาพเอง)</button>
+      </div>
+    ` : ''}
+  `;
+}
+
+function renderDemoVoteView(d, board) {
+  return `<div class="card-box" style="max-width:1120px">${renderDemoPeerGalleryContent(d, board, true)}</div>`;
+}
+
+/**
+ * Pedagogical Context + Real Classroom Activity Photos & Diagrams from Lesson Plan 5 (5E + POE)
+ */
+function renderDemoLessonGuide(d, board) {
+  const revealed = Boolean(d.board.wrenchRevealed);
+  return `
+    <div class="card-box" style="max-width:1080px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+        <div>
+          <span class="pill open">บริบทนวัตกรรมและแผนการจัดการเรียนรู้ (5E + POE · 60 นาที)</span>
+          <h1 style="margin-top:8px">Moment Lab Classroom · สมดุลต่อการหมุน (โมเมนต์ของแรง)</h1>
+          <p class="muted" style="font-size:0.9rem;margin-top:4px">รายวิชา ฟิสิกส์ 2 (ว31202) ชั้นมัธยมศึกษาปีที่ 4 · พัฒนาโดย <strong>นายสาธิต ศิริวัชน์</strong> โรงเรียนห้องสอนศึกษา ในพระอุปถัมภ์ฯ สพม.แม่ฮ่องสอน</p>
+        </div>
+        <button type="button" class="button primary" data-demo-nav="menu">🏆 กลับกระดาน 8 ทีม & ดาวออร่าสด</button>
+      </div>
+
+      <div class="metrics" style="margin-top:12px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+        <article class="metric"><div class="metric-top">รูปแบบการสอน</div><div class="metric-number" style="font-size:1.35rem;margin-top:10px">5E + POE</div><p class="metric-note">ทำนาย → สังเกต → ทดลองไม้เมตรจริง → อธิบาย</p></article>
+        <article class="metric"><div class="metric-top">เวลาเรียน 1 คาบ</div><div class="metric-number">60<span>นาที</span></div><p class="metric-note">8 กลุ่ม (3–4 คน) · 4 บทบาทชัดเจน</p></article>
+        <article class="metric"><div class="metric-top">ผลใช้จริง ม.4/1</div><div class="metric-number">100<span>%</span></div><p class="metric-note">ส่งใบงาน A ครบ 8/8 กลุ่ม · เฉลี่ย 11.75/12</p></article>
+        <article class="metric"><div class="metric-top">การคุ้มครองข้อมูล</div><div class="metric-number" style="font-size:1.35rem;margin-top:10px">PDPA</div><p class="metric-note">จอฉายปิดแถบชื่อหัวกระดาษ · ปลอด PII</p></article>
+      </div>
+
+      <div class="section-divider"><span>ลำดับการจัดการเรียนรู้ 60 นาที — เชื่อมโยงกิจกรรมจริงกับฟีเจอร์เว็บแอป</span></div>
+      <div class="demo-timeline-grid">
+        <div class="demo-step-card">
+          <span class="pill open">ขั้นที่ 1 · 5 นาที</span>
+          <h3>สร้างความสนใจ (Engage)</h3>
+          <p>ผลักประตูใกล้–ไกลบานพับ → นักเรียนยืนยันรหัส 5 หลักทำ <strong>Precheck 3 ข้อ</strong> (สุ่มตัวเลขรายบุคคลป้องกันการลอก ไม่เฉลยระหว่างทำ)</p>
+          <button type="button" class="tiny" data-demo-menu="pre">ทดลองขั้นที่ 1 →</button>
+        </div>
+        <div class="demo-step-card">
+          <span class="pill open">ขั้นที่ 2 · 30 นาที</span>
+          <h3>สำรวจและค้นหา (Explore + POE)</h3>
+          <p><strong>Predict ข้อ 4</strong> → ตรวจด้วยแบบจำลองคาน & ไม้เมตรจริง → ทำ <strong>ใบงาน A กลุ่ม</strong> (จุดหมุนเยื้อง COM จากผลรวมเลขที่ ÷ 3 เอาเศษ · ฐานรองกล่องลวดเย็บกระดาษขีดเส้นกลางสัน)</p>
+          <button type="button" class="tiny" data-demo-menu="group">ทดลองงานกลุ่ม →</button>
+        </div>
+        <div class="demo-step-card">
+          <span class="pill open">ขั้นที่ 3 · 10 นาที</span>
+          <h3>อธิบายและลงข้อสรุป (Explain)</h3>
+          <p>ถ่ายภาพ <strong>ใบงาน A 2 หน้า</strong> ขึ้นระบบ → โหวต <strong>1–3 ดาว + เหตุผลทางฟิสิกส์</strong> คู่ใบประเมินกระดาษ 12 คะแนน → กลุ่มดาวสูงสุด 👑 ฉาย 2 หน้าเต็มจอแบบปิดบังชื่อ → แก้ด้วย <strong>ปากกาแดงไม่ลบของเดิม</strong></p>
+          <button type="button" class="tiny" data-demo-nav="vote">ทดลองโหวตดาว 8 กลุ่ม →</button>
+        </div>
+        <div class="demo-step-card">
+          <span class="pill open">ขั้นที่ 4–5 · 15 นาที</span>
+          <h3>ขยายความรู้ & ประเมินผล</h3>
+          <p>อภิปราย <strong>ประแจ 10 cm vs 20 cm</strong> → ฝึก <strong>ใบงาน B รายบุคคล</strong> (โจทย์แปรผันตามเลขที่ n) → ทำ <strong>Postcheck 4 ข้อ + Exit Ticket 2 ข้อ</strong> เทียบผลจับคู่ก่อน–หลัง (00/01/10/11)</p>
+          <button type="button" class="tiny" data-demo-menu="post">ทดลอง Postcheck →</button>
+        </div>
+      </div>
+
+      <div class="section-divider"><span>ภาพกิจกรรมและสื่อการทดลองจริงจากแผนการจัดการเรียนรู้ (แตะที่ภาพเพื่อขยาย)</span></div>
+      <div class="demo-activity-grid">
+        ${ML_DEMO_ACTIVITY_MEDIA.map(item => `
+          <article class="demo-activity-card">
+            <div class="demo-activity-head">
+              <span class="pill test">${esc(item.stepTag)}</span>
+              <h3>${esc(item.title)}</h3>
+            </div>
+            <div class="demo-activity-img-wrap">
+              <img src="${esc(demoAssetUrl(item.file))}" alt="${esc(item.title)}" data-demo-zoom-activity="${esc(item.id)}" title="แตะเพื่อขยายดูภาพ">
+            </div>
+            <p class="demo-activity-caption">${esc(item.caption)}</p>
+            <div style="margin-top:auto;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <button type="button" class="tiny" data-demo-zoom-activity="${esc(item.id)}">🔍 ขยายดูภาพ</button>
+              <button type="button" class="button" ${item.jumpAction} style="min-height:36px;padding:6px 12px;font-size:0.8rem">${esc(item.jumpLabel)} ${icon('arrow')}</button>
+            </div>
+          </article>
+        `).join('')}
+      </div>
+
+      <div class="section-divider"><span>ขั้นที่ 4 ขยายความรู้ (สื่อโต้ตอบจริงบนจอฉายครู) · ประแจด้ามสั้น 10 cm vs ด้ามยาว 20 cm</span></div>
+      <div class="dist-card">
+        <p style="font-size:0.88rem;margin-bottom:10px">ในคาบเรียนจริง ครูฉายแผนภาพนี้ขึ้นหน้าจอชวนนักเรียนอภิปรายว่าถ้าต้องการโมเมนต์เท่าเดิม (4.0 N·m) เมื่อเพิ่มความยาวด้ามประแจเป็น 2 เท่า จะต้องออกแรงกี่นิวตัน — กรรมการสามารถกดปุ่มด้านล่างเพื่อทดลองเปิด–ซ่อนเฉลยได้ทันที</p>
+        ${renderWrenchDiagram({ dark: mlIsDark(), revealed })}
+        <div class="btn-row" style="justify-content:center;margin-top:12px">
+          <button type="button" class="button ${revealed ? '' : 'primary'}" data-demo-action="toggleDemoWrench">
+            ${revealed ? 'ซ่อนเฉลยแรงประแจยาว' : 'เปิดเฉลยแรงประแจยาว (20 N)'}
+          </button>
+        </div>
+      </div>
+
+      <div class="btn-row" style="justify-content:center;margin-top:20px">
+        <button type="button" class="button primary" data-demo-nav="menu">🏆 กลับกระดาน 8 ทีม & ดาวออร่าสด (${esc(board.topGroupIds[0] || 'G01')} นำอยู่ ${board.maxStars}★)</button>
+        <button type="button" class="button lime" data-demo-nav="vote">⭐ ทดลองโหวตดาวหลายกลุ่ม</button>
+      </div>
+    </div>
   `;
 }
 
@@ -491,7 +1310,7 @@ function renderDemoIdentify(d) {
   const menuNames = { pre: 'Precheck + Predict', group: 'งานกลุ่ม', post: 'Postcheck + Exit Ticket' };
   return `
     <div class="card-box">
-      <button class="button" data-demo-nav="menu" style="margin-bottom:14px">${icon('back')} กลับหน้าเมนูทดสอบ</button>
+      <button class="button" data-demo-nav="menu" style="margin-bottom:14px">${icon('back')} กลับหน้ากระดานหลัก</button>
       <h1>จำลองการยืนยันตัวตนด้วยรหัสนักเรียน 5 หลัก</h1>
       <p>กำลังเข้าสู่เมนู <strong>${esc(menuNames[d.targetMenu] || 'ทดสอบระบบ')}</strong> · ลองกรอกรหัสจำลอง <code>90001</code> (หรือแตะปุ่มด้านล่าง)</p>
 
@@ -593,7 +1412,7 @@ function renderDemoPre(d) {
         </div>
 
         <div class="btn-row" style="justify-content:center;margin-top:20px">
-          <button class="button" data-demo-nav="menu">${icon('back')} กลับหน้าเมนูทดสอบ</button>
+          <button class="button" data-demo-nav="menu">${icon('back')} กลับหน้ากระดานหลัก</button>
           <button class="button primary" data-demo-menu="group">ไปขั้นถัดไป: 2. งานกลุ่ม ${icon('arrow')}</button>
         </div>
       </section>
@@ -603,7 +1422,7 @@ function renderDemoPre(d) {
   const answered = ML_DEMO_PRE_ITEMS.filter(it => d.pre.answers[it.id]).length;
   return `
     <div class="student-quiz">
-      <div style="margin-bottom:12px"><button class="button" data-demo-nav="menu">${icon('back')} กลับหน้าเมนูทดสอบ</button></div>
+      <div style="margin-bottom:12px"><button class="button" data-demo-nav="menu">${icon('back')} กลับหน้ากระดานหลัก</button></div>
       <div class="quiz-sticky">
         <div>
           <h2>Precheck + Predict (4 ข้อชุดเดียว · DEMO)</h2>
@@ -611,7 +1430,7 @@ function renderDemoPre(d) {
         </div>
         ${demoClockHtml(d.pre)}
       </div>
-      <p class="muted">หมดเวลาแล้วระบบจะส่งให้และสุ่มเฉพาะตัวเลือกกับตำแหน่งที่เว้นว่าง คำตอบสุ่มไม่คิดคะแนน</p>
+      <p class="muted">ในห้องเรียนจริง ระบบสุ่มตัวเลขตามเลขที่รายบุคคลป้องกันการลอก · หมดเวลาแล้วระบบส่งให้อัตโนมัติ (ข้อสุ่มไม่คิดคะแนน)</p>
 
       <form id="demoPreForm">
         <div class="section-divider"><span>ส่วนที่ 1 · Precheck ตรวจสอบความรู้เดิม (ข้อ 1–3)</span><span>ชุดคำถามตัวอย่างสำหรับกรรมการ</span></div>
@@ -657,30 +1476,34 @@ function renderDemoPre(d) {
   `;
 }
 
-function renderDemoGroup(d) {
+function renderDemoGroup(d, board) {
   const g = d.group;
   const id = d.identity;
   if (!g.members.length) {
     g.members = [{ studentId: id.studentId, first: id.displayFirst, last: id.displayLast, no: id.displayNo, isRep: true }];
   }
+  const mySeed = board.groups.find(x => x.groupId === g.groupId) || board.groups[0];
+  const hasAnyVote = Boolean(g.reviewReceipt || Object.keys(g.votes || {}).length > 0);
 
   const steps = [
     ['register', '1. ลงทะเบียนกลุ่ม', g.registered],
     ['upload', '2. แนบใบงาน A (2 หน้า)', g.finalized],
-    ['peer', '3. ประเมินกลุ่มเพื่อน (ดาว+เหตุผล)', Boolean(g.reviewReceipt)],
+    ['peer', '3. โหวตดาวทุกกลุ่ม (8 กลุ่ม)', hasAnyVote],
     ['feedback', '4. ข้อเสนอแนะที่ได้รับ', true]
   ];
 
   let stepBody = '';
+  let boxMaxWidth = '900px';
+
   if (g.step === 'register') {
     stepBody = `
       <h1>2.1 ลงทะเบียนสมาชิกกลุ่ม (จำลอง)</h1>
-      <p>ตัวแทนกลุ่มเลือกหมายเลขกลุ่มแล้วดึงชื่อสมาชิกด้วยรหัส 5 หลัก (ลองกดปุ่มเพื่อนจำลองด้านล่างได้เลย)</p>
+      <p>ในคาบเรียนจริง แบ่งหน้าที่ 4 บทบาท (ผู้ชั่ง · ผู้วัด · ผู้คำนวณ/ตรวจสอบ · ผู้บันทึก) และนำผลรวมเลขที่สมาชิก ÷ 3 เอาเศษเพื่อกำหนดตำแหน่งจุดหมุน (เศษ 0 = 44 cm, เศษ 1 = 45 cm, เศษ 2 = 46 cm)</p>
       <div class="group-slot-grid">
-        ${['G01', 'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G08'].map(gid => `
-          <button type="button" class="group-slot ${g.groupId === gid ? 'selected' : ''}" data-demo-pick-group="${gid}">
-            <strong>${gid}</strong>
-            <small>${g.groupId === gid ? 'กลุ่มที่คุณเลือก' : 'เลือกกลุ่มนี้'}</small>
+        ${board.groups.map(item => `
+          <button type="button" class="group-slot ${g.groupId === item.groupId ? 'selected' : ''}" data-demo-pick-group="${esc(item.groupId)}">
+            <strong>${esc(item.groupId)} (${esc(item.stickCode)})</strong>
+            <small>${g.groupId === item.groupId ? 'กลุ่มที่คุณเลือก' : `จุดหมุน ${item.pivotCm} cm · ★${item.receivedStarsTotal}`}</small>
           </button>
         `).join('')}
       </div>
@@ -705,19 +1528,31 @@ function renderDemoGroup(d) {
   } else if (g.step === 'upload') {
     const both = Boolean(g.pages[0] && g.pages[1]);
     stepBody = `
-      <h1>2.2 แนบภาพใบงาน A ทั้ง 2 หน้า (กลุ่ม ${esc(g.groupId)})</h1>
-      <p>กรรมการสามารถอัปโหลดภาพจากเครื่องเพื่อทดสอบการบีบอัด (บันทึกใน LocalStorage ไม่เข้า Drive) หรือกดปุ่มใช้ภาพใบงานตัวอย่างจำลองได้ทันที</p>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+        <div>
+          <h1>2.2 แนบภาพใบงาน A จริงทั้ง 2 หน้า (กลุ่ม ${esc(g.groupId)})</h1>
+          <p>กดปุ่มเติมใบงาน A จริงของกลุ่ม <strong>${esc(g.groupId)}</strong> (${esc(mySeed.badge)}) หรืออัปโหลดภาพจากเครื่องเพื่อทดสอบการบีบอัด/หมุน 90° ได้จริง (บันทึกใน LocalStorage เท่านั้น)</p>
+        </div>
+        <span class="pill ${g.finalized ? 'done' : 'open'}">${g.finalized ? 'ยืนยันส่งแล้ว' : (both ? 'ครบ 2 หน้า · รอยืนยัน' : 'รอแนบภาพ 2 หน้า')}</span>
+      </div>
+
       ${!g.finalized ? `
         <div class="btn-row" style="margin-top:10px;margin-bottom:14px">
-          <button class="button lime" data-demo-action="fillSampleWorksheet">${icon('camera')} เติมภาพใบงาน A ตัวอย่างทั้ง 2 หน้าอัตโนมัติ</button>
+          <button class="button lime" data-demo-action="fillSampleWorksheet">${icon('camera')} เติมภาพใบงาน A จริงทั้ง 2 หน้าของกลุ่ม ${esc(g.groupId)}</button>
         </div>
       ` : ''}
+
       <div class="upload-grid">
         ${[1, 2].map(pg => `
           <div class="upload-slot ${g.pages[pg - 1] ? 'uploaded' : ''}">
-            <div style="display:flex;justify-content:space-between"><strong>ใบงาน A · หน้า ${pg}</strong><span class="pill ${g.pages[pg - 1] ? 'done' : 'locked'}">${g.pages[pg - 1] ? 'พร้อมแล้ว' : 'ยังไม่มีภาพ'}</span></div>
-            <div class="upload-preview-wrap">
-              ${g.pages[pg - 1] ? `<img src="${g.pages[pg - 1]}" alt="ใบงานจำลองหน้า ${pg}" data-zoom-src="demo:${pg}" title="แตะเพื่อขยายดูความชัด">` : '<span class="muted" style="font-size:12px">เลือกภาพจากเครื่องหรือกดปุ่มเติมภาพตัวอย่าง</span>'}
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong>ใบงาน A · หน้า ${pg}</strong>
+              <span class="pill ${g.pages[pg - 1] ? 'done' : 'locked'}">${g.pages[pg - 1] ? 'พร้อมแล้ว' : 'ยังไม่มีภาพ'}</span>
+            </div>
+            <div class="upload-preview-wrap demo-ws-preview-wrap">
+              ${g.pages[pg - 1]
+                ? demoImgTag(g.pages[pg - 1], `ใบงาน A กลุ่ม ${g.groupId} หน้า ${pg}`, g.groupId, pg, `data-demo-zoom-group="${esc(g.groupId)}" data-demo-zoom-page="${pg}" title="แตะเพื่อขยายดูความชัด"`)
+                : '<span class="muted" style="font-size:12px;padding:12px;text-align:center">เลือกภาพจากเครื่อง หรือกดปุ่มสีน้ำเงินด้านบนเพื่อเติมภาพใบงาน A จริงทั้ง 2 หน้า</span>'}
             </div>
             ${!g.finalized && g.pages[pg - 1] ? `
               <div class="rotate-bar">
@@ -730,101 +1565,79 @@ function renderDemoGroup(d) {
                 <label class="button ${g.pages[pg - 1] ? '' : 'primary'}" style="cursor:pointer">${icon('camera')} ${g.pages[pg - 1] ? 'เปลี่ยนภาพ' : `ถ่ายภาพ / เลือกรูปหน้า ${pg}`}<input type="file" accept="${ML_ACCEPT_IMAGE}" data-demo-upload-page="${pg}" style="display:none"></label>
                 ${g.pages[pg - 1] ? `<button type="button" class="button danger" data-demo-delete-page="${pg}">${icon('trash')} ลบภาพ</button>` : ''}
               </div>
-            ` : ''}
+            ` : `
+              <div class="upload-meta-row">
+                <small class="muted">พร้อมแสดงบนกระดาน 8 ทีมและให้เพื่อนโหวตแล้ว</small>
+                <button type="button" class="tiny" data-demo-zoom-group="${esc(g.groupId)}" data-demo-zoom-page="${pg}">🔍 ซูมดูความชัด</button>
+              </div>
+            `}
           </div>
         `).join('')}
       </div>
+
       ${g.finalized ? `
-        <div class="receipt" style="max-width:none;margin:16px 0"><strong>ยืนยันส่งใบงาน A เรียบร้อยแล้ว (DEMO)</strong><br>รหัสอ้างอิง: ${esc(g.receipt)} · เวลา: ${mlFormatTime(g.uploadedAt)}</div>
+        <div class="receipt" style="max-width:none;margin:16px 0"><strong>ยืนยันส่งใบงาน A จริงครบ 2 หน้าเรียบร้อยแล้ว (DEMO)</strong><br>รหัสอ้างอิง: ${esc(g.receipt)} · เวลา: ${mlFormatTime(g.uploadedAt)}</div>
         <div class="btn-row">
           <button class="button" data-demo-action="reopenDemoGroup">${icon('edit')} แก้ไข / ลบภาพแล้วโพสใหม่</button>
-          <button class="button primary" data-demo-group-step="peer">ไปขั้นถัดไป: ประเมินกลุ่มเพื่อน ${icon('arrow')}</button>
+          <button class="button primary" data-demo-group-step="peer">ไปขั้นถัดไป: โหวตดาวทุกกลุ่ม (8 กลุ่ม) ${icon('arrow')}</button>
         </div>
       ` : `
         <div class="btn-row"><button class="button primary" data-demo-action="finalizeDemoGroup" ${!both ? 'disabled' : ''}>${icon('send')} ยืนยันส่งใบงาน A ทั้ง 2 หน้า</button></div>
       `}
     `;
   } else if (g.step === 'peer') {
-    const peerTarget = g.groupId === 'G02' ? 'G03' : 'G02';
-    g.peerTargetId = peerTarget;
-    stepBody = `
-      <h1>2.3 ประเมินผลงานกลุ่มเพื่อน (${esc(g.groupId)} → ${esc(peerTarget)})</h1>
-      <p>ตรวจผลงานใบงาน A จำลองของกลุ่ม <strong>${esc(peerTarget)}</strong> แล้วทดลอง <strong>กดให้ดาว (1–3 ดาว)</strong> และ <strong>พิมพ์เหตุผล</strong> ได้จริง</p>
-      <div class="upload-grid" style="margin-bottom:16px">
-        <div class="upload-slot uploaded"><strong>ผลงานกลุ่มเพื่อน ${esc(peerTarget)} · หน้า 1</strong><div class="upload-preview-wrap"><img src="${demoWorksheetSvgDataUrl(peerTarget, 1)}" alt="ผลงานกลุ่มเพื่อนหน้า 1"></div></div>
-        <div class="upload-slot uploaded"><strong>ผลงานกลุ่มเพื่อน ${esc(peerTarget)} · หน้า 2</strong><div class="upload-preview-wrap"><img src="${demoWorksheetSvgDataUrl(peerTarget, 2)}" alt="ผลงานกลุ่มเพื่อนหน้า 2"></div></div>
+    boxMaxWidth = '1120px';
+    stepBody = renderDemoPeerGalleryContent(d, board, false) + `
+      <div class="btn-row" style="margin-top:18px">
+        <button class="button" data-demo-nav="menu">🏆 ดูกระดาน 8 ทีม & ดาวออร่าสด</button>
+        <button class="button primary" data-demo-group-step="feedback">ไปดูข้อเสนอแนะที่กลุ่ม ${esc(g.groupId)} ได้รับ ${icon('arrow')}</button>
       </div>
-
-      ${g.reviewReceipt ? `
-        <div class="receipt" style="max-width:none;margin:14px 0">
-          <strong>ส่งผลการประเมินกลุ่ม ${esc(peerTarget)} แล้ว (บันทึกใน LocalStorage)</strong><br>
-          ดาวที่ให้: ${'★'.repeat(g.reviewStars)}${'☆'.repeat(3 - g.reviewStars)} (${g.reviewStars} ดาว)<br>
-          เหตุผล: ${esc(g.reviewComment)}<br>
-          รหัสอ้างอิง: ${esc(g.reviewReceipt)}
-        </div>
-        <div class="btn-row">
-          <button class="button" data-demo-action="editDemoReview">ทดลองแก้ดาว/คอมเมนต์อีกครั้ง</button>
-          <button class="button primary" data-demo-group-step="feedback">ไปดูข้อเสนอแนะที่กลุ่มได้รับ ${icon('arrow')}</button>
-        </div>
-      ` : `
-        <form id="demoPeerReviewForm">
-          <label class="field-label">กดเลือกจำนวนดาวตามเกณฑ์ใบประเมินภาคผนวก ซ</label>
-          <div class="star-picker">
-            ${ML_STAR_RUBRIC.map(r => `
-              <button type="button" class="star-btn ${g.reviewStars === r.stars ? 'active' : ''}" data-demo-stars="${r.stars}">
-                <span class="star-icons">${'★'.repeat(r.stars)}</span>
-                <strong>${r.title}</strong>
-                <small style="text-align:center">${r.desc}</small>
-              </button>
-            `).join('')}
-          </div>
-          <label class="field-label" for="demoReviewComment">พิมพ์เหตุผลประกอบการให้ดาว 1 ข้อ</label>
-          <textarea class="field" id="demoReviewComment" rows="3" maxlength="300" placeholder="เช่น คำนวณสมดุลโมเมนต์และคิดน้ำหนักไม้เมตรถูกต้อง ชัดเจนดีมาก" required>${esc(g.reviewComment)}</textarea>
-          <div class="btn-row">
-            <button class="button primary" type="submit" id="demoSubmitReviewBtn">${icon('send')} ส่งผลการประเมินกลุ่ม ${esc(peerTarget)}</button>
-          </div>
-        </form>
-      `}
     `;
   } else {
+    const fbList = mySeed.reviews || g.receivedFeedback;
     stepBody = `
-      <h1>2.4 ข้อเสนอแนะที่กลุ่ม ${esc(g.groupId)} ได้รับ (จำลอง)</h1>
-      <p>หลังปิดช่วงประเมินเพื่อน นักเรียนจะเห็นข้อเสนอแนะของกลุ่มตนและแก้ไขใบงาน A บนกระดาษจริงด้วย <strong>ปากกาต่างสีโดยไม่ลบคำตอบเดิม</strong></p>
-      ${g.receivedFeedback.map(fb => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div>
+          <h1>2.4 ข้อเสนอแนะที่กลุ่ม ${esc(g.groupId)} ได้รับ (${fbList.length} รีวิว)</h1>
+          <p>หลังปิดช่วงประเมินเพื่อน นักเรียนอ่านข้อเสนอแนะและแก้ไขใบงาน A บนกระดาษจริงด้วย <strong>ปากกาต่างสีโดยไม่ลบคำตอบเดิม</strong></p>
+        </div>
+        ${renderYellowStarsBadge(mySeed.receivedStarsTotal)}
+      </div>
+      ${fbList.map(fb => `
         <div class="feedback-card">
-          <div style="display:flex;justify-content:space-between;align-items:center">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <strong>จากกลุ่ม ${esc(fb.fromGroupId)}</strong>
-            <span style="color:#b77b21;font-size:16px">${'★'.repeat(fb.stars)} (${fb.stars} ดาว)</span>
+            <span style="color:#b77b21;font-size:16px">${'★'.repeat(fb.stars)}${'☆'.repeat(3 - fb.stars)} (${fb.stars} ดาว)</span>
           </div>
           <p style="margin-top:8px;color:var(--ink);font-size:14px">${esc(fb.comment)}</p>
         </div>
       `).join('')}
       <div class="inline-notice" style="margin-top:16px">ขั้นต่อไปในคาบเรียนจริง นักเรียนจะฝึกทำ <strong>ใบงาน B กระดาษ (ปรึกษาเพื่อนได้)</strong> แล้วจึงทำ <strong>3. Postcheck + Exit Ticket</strong></div>
       <div class="btn-row">
-        <button class="button" data-demo-nav="menu">${icon('back')} กลับหน้าเมนูทดสอบ</button>
+        <button class="button" data-demo-nav="menu">🏆 ดูกระดาน 8 ทีม & ดาวออร่าสด</button>
         <button class="button primary" data-demo-menu="post">ไปขั้นสุดท้าย: 3. Postcheck + Exit Ticket ${icon('arrow')}</button>
       </div>
     `;
   }
 
   return `
-    <div style="margin-bottom:12px"><button class="button" data-demo-nav="menu">${icon('back')} กลับหน้าเมนูทดสอบ</button></div>
+    <div style="margin-bottom:12px"><button class="button" data-demo-nav="menu">${icon('back')} กลับหน้ากระดานหลัก</button></div>
     <div class="subtabs">
       ${steps.map(([k, lbl, done]) => `<button class="subtab ${g.step === k ? 'active' : ''}" data-demo-group-step="${k}">${lbl} ${done && k !== 'feedback' ? '✓' : ''}</button>`).join('')}
     </div>
-    <div class="card-box" style="max-width:880px">${stepBody}</div>
+    <div class="card-box" style="max-width:${boxMaxWidth}">${stepBody}</div>
   `;
 }
 
 function renderDemoPost(d) {
   const id = d.identity;
   if (d.post.receipt) {
-    return renderDemoReport(d);
+    return renderDemoReport(d, computeDemoBoard(d));
   }
   if (!d.post.identityReconfirmed) {
     return `
       <div class="card-box">
-        <button class="button" data-demo-nav="menu" style="margin-bottom:14px">${icon('back')} กลับหน้าเมนูทดสอบ</button>
+        <button class="button" data-demo-nav="menu" style="margin-bottom:14px">${icon('back')} กลับหน้ากระดานหลัก</button>
         <h1>ยืนยันข้อมูลก่อนทำ Postcheck + Exit Ticket (จำลอง)</h1>
         <p>หลังฝึกใบงาน B ให้ยืนยันตัวตนอีกครั้งเพื่อทำ Postcheck ด้วยตนเอง</p>
         <div class="id-summary-box">
@@ -842,7 +1655,7 @@ function renderDemoPost(d) {
   const ansCount = ML_DEMO_POST_ITEMS.filter(it => d.post.answers[it.id]).length;
   return `
     <div class="student-quiz">
-      <div style="margin-bottom:12px"><button class="button" data-demo-nav="menu">${icon('back')} กลับหน้าเมนูทดสอบ</button></div>
+      <div style="margin-bottom:12px"><button class="button" data-demo-nav="menu">${icon('back')} กลับหน้ากระดานหลัก</button></div>
       <div class="quiz-sticky">
         <div>
           <h2>Postcheck + Exit Ticket (ทำด้วยตนเอง · DEMO)</h2>
@@ -904,13 +1717,14 @@ function renderDemoPost(d) {
   `;
 }
 
-function renderDemoReport(d) {
+function renderDemoReport(d, board) {
   const g = demoGradeSummary(d);
   const id = d.identity;
   const selfMap = { INDEPENDENT: 'ทำได้ด้วยตนเอง', PARTIAL: 'เข้าใจบางส่วน', NEED_HELP: 'ต้องการคำแนะนำเพิ่มเติม' };
+  const votesEntries = Object.entries(d.group.votes || {});
   return `
     <div style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-      <button class="button" data-demo-nav="menu">${icon('back')} กลับหน้าเมนูทดสอบ</button>
+      <button class="button" data-demo-nav="menu">${icon('back')} กลับหน้ากระดานหลัก</button>
       <button class="button danger" data-demo-action="resetDemo">${icon('refresh')} ล้างแคชและเริ่มทดสอบใหม่</button>
     </div>
 
@@ -928,7 +1742,7 @@ function renderDemoReport(d) {
       <div class="metrics">
         <article class="metric"><div class="metric-top">Precheck (ข้อ 1–3)</div><div class="metric-number">${g.preScore !== null ? g.preScore : '—'}<span>/ 3</span></div><p class="metric-note">${d.pre.receipt ? 'ส่งแล้ว · Predict ไม่คิดคะแนน' : 'ยังไม่ได้ทำ'}</p></article>
         <article class="metric"><div class="metric-top">Postcheck (ข้อ 1–4)</div><div class="metric-number">${g.postScore !== null ? g.postScore : '—'}<span>/ 4</span></div><p class="metric-note">${d.post.receipt ? 'ส่งแล้ว · แยกจากคะแนน Pre' : 'ยังไม่ได้ทำ'}</p></article>
-        <article class="metric"><div class="metric-top">งานกลุ่ม (${esc(d.group.groupId)})</div><div class="metric-number">${d.group.finalized ? '2/2' : '0/2'}<span>หน้า</span></div><p class="metric-note">ประเมินเพื่อน: ${d.group.reviewReceipt ? d.group.reviewStars + ' ดาว' : 'ยังไม่ส่ง'}</p></article>
+        <article class="metric"><div class="metric-top">งานกลุ่ม (${esc(d.group.groupId)})</div><div class="metric-number">${d.group.finalized ? '2/2' : '0/2'}<span>หน้า</span></div><p class="metric-note">โหวตเพื่อน: ${votesEntries.length} กลุ่ม · ผู้นำ: ${esc(board.topGroupIds.join(','))}</p></article>
         <article class="metric"><div class="metric-top">Exit Ticket</div><div class="metric-number" style="font-size:18px;margin-top:14px">${esc(selfMap[d.post.selfAssess] || '—')}</div><p class="metric-note">ไม่คิดคะแนนเก็บ</p></article>
       </div>
 
@@ -959,15 +1773,56 @@ function renderDemoReport(d) {
         </div>
       ` : ''}
 
-      ${d.group.reviewReceipt ? `
-        <div class="section-divider"><span>บันทึกงานกลุ่มและการประเมินเพื่อน</span></div>
-        <div class="feedback-card">
-          <strong>กลุ่มของคุณ:</strong> ${esc(d.group.groupId)} (สมาชิก ${d.group.members.length} คน) · <strong>ประเมินให้กลุ่ม ${esc(d.group.peerTargetId)}:</strong> ${'★'.repeat(d.group.reviewStars)} (${d.group.reviewStars} ดาว)<br>
-          <span style="font-size:13px">เหตุผลที่คุณบันทึก: "${esc(d.group.reviewComment)}"</span>
-        </div>
+      ${votesEntries.length ? `
+        <div class="section-divider"><span>บันทึกการโหวตดาวให้กลุ่มเพื่อน (${votesEntries.length} กลุ่ม)</span></div>
+        ${votesEntries.map(([gid, v]) => `
+          <div class="feedback-card">
+            <strong>กลุ่ม ${esc(d.group.groupId)} → กลุ่ม ${esc(gid)}:</strong> ${'★'.repeat(v.stars)}${'☆'.repeat(3 - v.stars)} (${v.stars} ดาว)<br>
+            <span style="font-size:13px">เหตุผลที่คุณบันทึก: "${esc(v.comment)}"</span>
+          </div>
+        `).join('')}
       ` : ''}
     </div>
   `;
+}
+
+function submitDemoGroupVote(gid) {
+  const d = demoState;
+  const draft = (d.group.voteDrafts || {})[gid] || { stars: 0, comment: '' };
+  const stars = Number(draft.stars || 0);
+  const comment = String(draft.comment || '').trim();
+  if (!stars || comment.length < 3) {
+    notify(ML_ERRORS.INVALID_REVIEW, true);
+    return;
+  }
+  const prevBoard = computeDemoBoard(d);
+  const prevLeaders = prevBoard.topGroupIds.join(',');
+
+  const receipt = 'DEMO-REV-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+  d.group.votes ||= {};
+  d.group.votes[gid] = { stars, comment, receipt, submittedAt: Date.now() };
+  delete d.group.voteDrafts[gid];
+  // Sync backwards-compatible fields
+  d.group.reviewStars = stars;
+  d.group.reviewComment = comment;
+  d.group.reviewSubmittedAt = Date.now();
+  d.group.reviewReceipt = receipt;
+  d.board.selectedGroupId = gid;
+
+  const nextBoard = computeDemoBoard(d);
+  const nextLeaders = nextBoard.topGroupIds.join(',');
+  saveDemoState();
+
+  if (nextLeaders !== prevLeaders && nextBoard.topGroupIds.includes(gid)) {
+    if (nextBoard.isTie) {
+      notify(`👑 กลุ่ม ${gid} ขึ้นมาเสมออันดับ 1 (${nextBoard.maxStars} ดาวเหลือง) กับ ${nextBoard.topGroupIds.filter(x => x !== gid).join(', ')} แล้ว! แสงออร่าสีทองติดพร้อมกัน!`);
+    } else {
+      notify(`🏆 กลุ่ม ${gid} แซงขึ้นเป็นดาวสูงสุด (${nextBoard.maxStars} ดาวเหลือง) แล้ว! แสงออร่าสีทองย้ายไปที่กลุ่ม ${gid} ทันที!`);
+    }
+  } else {
+    notify(`ส่ง ${stars} ดาวให้กลุ่ม ${gid} แล้ว (รวม ${nextBoard.groups.find(x => x.groupId === gid)?.receivedStarsTotal || stars} ดาวเหลือง)`);
+  }
+  render();
 }
 
 function bindDemoForms() {
@@ -1036,23 +1891,24 @@ function bindDemoForms() {
     };
   }
 
-  const peerForm = $('#demoPeerReviewForm');
-  if (peerForm) {
-    const txt = $('#demoReviewComment');
-    if (txt) txt.oninput = () => { demoState.group.reviewComment = txt.value; saveDemoState(); };
-    peerForm.onsubmit = e => {
-      e.preventDefault();
-      if (!demoState.group.reviewStars || demoState.group.reviewComment.trim().length < 3) {
-        notify(ML_ERRORS.INVALID_REVIEW, true);
-        return;
-      }
-      demoState.group.reviewSubmittedAt = Date.now();
-      demoState.group.reviewReceipt = 'DEMO-REV-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+  // Multi-group peer gallery comment inputs & vote forms
+  document.querySelectorAll('[data-demo-vote-comment]').forEach(el => {
+    const gid = el.dataset.demoVoteComment;
+    el.oninput = () => {
+      demoState.group.voteDrafts ||= {};
+      demoState.group.voteDrafts[gid] ||= { stars: 0, comment: '' };
+      demoState.group.voteDrafts[gid].comment = el.value;
+      if (gid === demoState.group.peerTargetId) demoState.group.reviewComment = el.value;
       saveDemoState();
-      notify('บันทึกดาวและคอมเมนต์ประเมินเพื่อนในเบราว์เซอร์แล้ว');
-      render();
     };
-  }
+  });
+  document.querySelectorAll('[data-demo-vote-form]').forEach(form => {
+    const gid = form.dataset.demoVoteForm;
+    form.onsubmit = e => {
+      e.preventDefault();
+      submitDemoGroupVote(gid);
+    };
+  });
 
   const postForm = $('#demoPostForm');
   if (postForm) {
@@ -1088,13 +1944,42 @@ function bindDemoForms() {
   }
 }
 
+function handleDemoEscape() {
+  if (view !== 'demo' || !demoState) return false;
+  if (demoState.board.zoom) {
+    demoState.board.zoom = null;
+    render();
+    return true;
+  }
+  if (demoState.board.splitOpen) {
+    demoState.board.splitOpen = false;
+    demoState.board.splitScale = 1;
+    saveDemoState();
+    render();
+    return true;
+  }
+  return false;
+}
+
 function handleDemoClick(e) {
   if (view !== 'demo') return false;
   const d = demoState || loadDemoState();
 
+  const modeBtn = e.target.closest('[data-demo-mode]');
+  if (modeBtn) {
+    d.subView = modeBtn.dataset.demoMode;
+    d.board.splitOpen = false;
+    d.board.zoom = null;
+    saveDemoState();
+    render();
+    return true;
+  }
+
   const navBtn = e.target.closest('[data-demo-nav]');
   if (navBtn) {
     d.subView = navBtn.dataset.demoNav;
+    d.board.splitOpen = false;
+    d.board.zoom = null;
     saveDemoState();
     render();
     return true;
@@ -1104,11 +1989,173 @@ function handleDemoClick(e) {
   if (menuBtn) {
     const m = menuBtn.dataset.demoMenu;
     d.targetMenu = m;
+    d.board.splitOpen = false;
+    d.board.zoom = null;
     if (!d.identity.confirmed) {
       d.subView = 'identify';
     } else {
       d.subView = m;
     }
+    saveDemoState();
+    render();
+    return true;
+  }
+
+  // Board interactions (Select group preview / Set presenter / Open 2-page split fullscreen / Zoom)
+  const selBoard = e.target.closest('[data-demo-select-board]');
+  if (selBoard) {
+    d.board.selectedGroupId = selBoard.dataset.demoSelectBoard;
+    saveDemoState();
+    render();
+    const el = $('#demoSelectedPreview');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return true;
+  }
+
+  const setPres = e.target.closest('[data-demo-set-presenter]');
+  if (setPres) {
+    const gid = setPres.dataset.demoSetPresenter;
+    d.board.presenterGroupId = d.board.presenterGroupId === gid ? null : gid;
+    saveDemoState();
+    notify(d.board.presenterGroupId ? `ตั้งกลุ่ม ${gid} เป็นตัวแทนพรีเซนต์หน้าห้องแล้ว` : 'กลับไปให้ระบบเลือกกลุ่มดาวสูงสุดอัตโนมัติแล้ว');
+    render();
+    return true;
+  }
+
+  const openSplit = e.target.closest('[data-demo-open-split]');
+  if (openSplit) {
+    const gid = openSplit.dataset.demoOpenSplit;
+    d.board.splitGroupId = gid;
+    d.board.selectedGroupId = gid;
+    d.board.splitOpen = true;
+    d.board.splitScale = 1;
+    d.board.zoom = null;
+    saveDemoState();
+    render();
+    return true;
+  }
+
+  const switchSplit = e.target.closest('[data-demo-split-switch]');
+  if (switchSplit) {
+    d.board.splitGroupId = switchSplit.dataset.demoSplitSwitch;
+    d.board.selectedGroupId = d.board.splitGroupId;
+    d.board.splitScale = 1;
+    saveDemoState();
+    render();
+    return true;
+  }
+
+  const splitScaleBtn = e.target.closest('[data-demo-split-scale]');
+  if (splitScaleBtn) {
+    d.board.splitScale = Number(splitScaleBtn.dataset.demoSplitScale);
+    render();
+    return true;
+  }
+
+  const splitStepBtn = e.target.closest('[data-demo-split-step]');
+  if (splitStepBtn) {
+    const cur = Number(d.board.splitScale || 1);
+    d.board.splitScale = Math.max(1, Math.min(2.5, Math.round((cur + Number(splitStepBtn.dataset.demoSplitStep)) * 100) / 100));
+    render();
+    return true;
+  }
+
+  const zoomGrp = e.target.closest('[data-demo-zoom-group]');
+  if (zoomGrp) {
+    const gid = zoomGrp.dataset.demoZoomGroup;
+    const pg = Number(zoomGrp.dataset.demoZoomPage || 1);
+    const pages = getDemoGroupPages(d, gid);
+    d.board.zoom = {
+      title: `ใบงาน A จริง · กลุ่ม ${gid} · หน้า ${pg}/2`,
+      src: pages[pg - 1],
+      scale: 1,
+      canMask: pg === 1,
+      maskHeader: Boolean(d.board.maskHeader && pg === 1)
+    };
+    render();
+    return true;
+  }
+
+  const zoomAct = e.target.closest('[data-demo-zoom-activity]');
+  if (zoomAct) {
+    const item = ML_DEMO_ACTIVITY_MEDIA.find(x => x.id === zoomAct.dataset.demoZoomActivity);
+    if (item) {
+      d.board.zoom = {
+        title: `${item.stepTag} · ${item.title}`,
+        src: demoAssetUrl(item.file),
+        scale: 1,
+        canMask: false,
+        maskHeader: false
+      };
+      render();
+    }
+    return true;
+  }
+
+  const zoomScaleBtn = e.target.closest('[data-demo-zoom-scale]');
+  if (zoomScaleBtn && d.board.zoom) {
+    d.board.zoom.scale = Number(zoomScaleBtn.dataset.demoZoomScale);
+    render();
+    return true;
+  }
+
+  const zoomStepBtn = e.target.closest('[data-demo-zoom-step]');
+  if (zoomStepBtn && d.board.zoom) {
+    const cur = Number(d.board.zoom.scale || 1);
+    d.board.zoom.scale = Math.max(1, Math.min(2.5, Math.round((cur + Number(zoomStepBtn.dataset.demoZoomStep)) * 100) / 100));
+    render();
+    return true;
+  }
+
+  // Multi-group voting gallery actions
+  const voteStarBtn = e.target.closest('[data-demo-vote-group]');
+  if (voteStarBtn) {
+    const gid = voteStarBtn.dataset.demoVoteGroup;
+    const st = Number(voteStarBtn.dataset.demoVoteStars);
+    d.group.voteDrafts ||= {};
+    d.group.voteDrafts[gid] ||= { stars: 0, comment: '' };
+    d.group.voteDrafts[gid].stars = st;
+    if (gid === d.group.peerTargetId) d.group.reviewStars = st;
+    saveDemoState();
+    render();
+    return true;
+  }
+
+  const quickCmt = e.target.closest('[data-demo-quick-comment]');
+  if (quickCmt) {
+    const gid = quickCmt.dataset.demoQuickComment;
+    const seed = ML_DEMO_GROUPS_SEED.find(x => x.groupId === gid);
+    if (seed) {
+      d.group.voteDrafts ||= {};
+      d.group.voteDrafts[gid] ||= { stars: 3, comment: '' };
+      if (!d.group.voteDrafts[gid].stars) d.group.voteDrafts[gid].stars = 3;
+      d.group.voteDrafts[gid].comment = seed.quickComment;
+      saveDemoState();
+      render();
+    }
+    return true;
+  }
+
+  const editVote = e.target.closest('[data-demo-edit-vote]');
+  if (editVote) {
+    const gid = editVote.dataset.demoEditVote;
+    const old = d.group.votes?.[gid];
+    if (old) {
+      d.group.voteDrafts ||= {};
+      d.group.voteDrafts[gid] = { stars: old.stars, comment: old.comment };
+      delete d.group.votes[gid];
+      if (!Object.keys(d.group.votes).length) d.group.reviewReceipt = null;
+      saveDemoState();
+      render();
+    }
+    return true;
+  }
+
+  const toggleThumbs = e.target.closest('[data-demo-toggle-thumbs]');
+  if (toggleThumbs) {
+    const gid = toggleThumbs.dataset.demoToggleThumbs;
+    d.group.collapsedThumbs ||= {};
+    d.group.collapsedThumbs[gid] = !d.group.collapsedThumbs[gid];
     saveDemoState();
     render();
     return true;
@@ -1123,7 +2170,12 @@ function handleDemoClick(e) {
 
   const pickGrp = e.target.closest('[data-demo-pick-group]');
   if (pickGrp) {
-    d.group.groupId = pickGrp.dataset.demoPickGroup;
+    const nextGid = pickGrp.dataset.demoPickGroup;
+    d.group.groupId = nextGid;
+    // Remove self-vote if switching into a group the user previously voted for
+    if (d.group.votes?.[nextGid]) delete d.group.votes[nextGid];
+    const seed = ML_DEMO_GROUPS_SEED.find(x => x.groupId === nextGid);
+    if (seed) d.group.receivedFeedback = seed.seedReviews.slice(0, 3);
     saveDemoState();
     render();
     return true;
@@ -1151,14 +2203,6 @@ function handleDemoClick(e) {
   const grpStep = e.target.closest('[data-demo-group-step]');
   if (grpStep) {
     d.group.step = grpStep.dataset.demoGroupStep;
-    saveDemoState();
-    render();
-    return true;
-  }
-
-  const starBtn = e.target.closest('[data-demo-stars]');
-  if (starBtn) {
-    d.group.reviewStars = Number(starBtn.dataset.demoStars);
     saveDemoState();
     render();
     return true;
@@ -1206,6 +2250,34 @@ function handleDemoClick(e) {
     if (act === 'resetDemo') {
       resetDemoState(false);
       render();
+    } else if (act === 'toggleDemoMask') {
+      d.board.maskHeader = !d.board.maskHeader;
+      if (d.board.zoom && d.board.zoom.canMask) d.board.zoom.maskHeader = d.board.maskHeader;
+      saveDemoState();
+      notify(d.board.maskHeader ? 'เปิดแถบปิดบังชื่อสมาชิกกลุ่มบนหัวใบงานแล้ว (PDPA)' : 'ปิดแถบปิดบังชื่อชั่วคราว (ข้อมูลจำลองปลอด PII)');
+      render();
+    } else if (act === 'closeDemoSplit') {
+      d.board.splitOpen = false;
+      d.board.splitScale = 1;
+      saveDemoState();
+      render();
+    } else if (act === 'closeDemoZoom') {
+      d.board.zoom = null;
+      render();
+    } else if (act === 'pickRandomDemoTop') {
+      const board = computeDemoBoard(d);
+      if (board.topGroupIds.length) {
+        const picked = board.topGroupIds[Math.floor(Math.random() * board.topGroupIds.length)];
+        d.board.presenterGroupId = picked;
+        d.board.selectedGroupId = picked;
+        saveDemoState();
+        notify(`🎲 สุ่มได้กลุ่ม ${picked} เป็นตัวแทนนำเสนอหน้าห้อง!`);
+        render();
+      }
+    } else if (act === 'toggleDemoWrench') {
+      d.board.wrenchRevealed = !d.board.wrenchRevealed;
+      saveDemoState();
+      render();
     } else if (act === 'toggleDemoEdit') {
       demoEditOpen = !demoEditOpen;
       render();
@@ -1229,17 +2301,18 @@ function handleDemoClick(e) {
       render();
     } else if (act === 'fillSampleWorksheet') {
       d.group.pages = [
-        demoWorksheetSvgDataUrl(d.group.groupId, 1),
-        demoWorksheetSvgDataUrl(d.group.groupId, 2)
+        demoWorksheetImgUrl(d.group.groupId, 1),
+        demoWorksheetImgUrl(d.group.groupId, 2)
       ];
       saveDemoState();
-      notify('เติมภาพใบงาน A ตัวอย่างทั้ง 2 หน้าแล้ว กดปุ่มยืนยันส่งด้านล่างได้เลย');
+      notify(`เติมภาพใบงาน A จริงทั้ง 2 หน้าของกลุ่ม ${d.group.groupId} แล้ว กดยืนยันส่งด้านล่างได้เลย`);
       render();
     } else if (act === 'finalizeDemoGroup') {
       if (!d.group.pages[0] || !d.group.pages[1]) return true;
       d.group.finalized = true;
       d.group.uploadedAt = Date.now();
       d.group.receipt = 'DEMO-GRP-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+      d.board.selectedGroupId = d.group.groupId;
       saveDemoState();
       notify('ยืนยันส่งใบงาน A ทั้ง 2 หน้าในโหมดทดสอบแล้ว');
       render();
@@ -1249,10 +2322,6 @@ function handleDemoClick(e) {
       d.group.uploadedAt = null;
       saveDemoState();
       notify('เปิดโหมดแก้ไขภาพใบงานจำลองแล้ว สามารถลบหรือเปลี่ยนภาพใหม่ได้');
-      render();
-    } else if (act === 'editDemoReview') {
-      d.group.reviewReceipt = null;
-      saveDemoState();
       render();
     } else if (act === 'confirmDemoPostId') {
       d.post.identityReconfirmed = true;

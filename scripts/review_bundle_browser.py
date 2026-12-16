@@ -580,6 +580,34 @@ def main():
             rpc_calls_during_demo = []
             d_page.on('request', lambda req: rpc_calls_during_demo.append(req.url) if '/rpc/' in req.url else None)
 
+            # 0. Verify Live 8-Team Golden Aura Board & Real 2-Page Worksheet A visible IMMEDIATELY on /#demo!
+            d_page.locator('#demoTeamBoardGrid').wait_for()
+            assert d_page.locator('#demoTeamBoardGrid .team-card').count() == 8
+            assert d_page.locator('[data-demo-team-card="G01"].aura-leader').count() == 1
+            assert d_page.locator('#demoSelectedPreview img').count() == 2
+            d_page.wait_for_function('Array.from(document.querySelectorAll("#demoSelectedPreview img")).every(i => i.complete && i.naturalWidth > 100)')
+            check_no_overflow(d_page, 'demo-board-landing-390')
+
+            # Open fullscreen side-by-side 2-page viewer + toggle privacy mask + Esc close
+            d_page.locator('[data-demo-open-split="G01"]').first.click()
+            d_page.locator('#demoSplitOverlay').wait_for()
+            assert d_page.locator('#demoSplitOverlay .privacy-mask-bar').count() == 1
+            d_page.locator('#demoSplitOverlay [data-demo-action="toggleDemoMask"]').click()
+            assert d_page.locator('#demoSplitOverlay .privacy-mask-bar').count() == 0
+            d_page.locator('#demoSplitOverlay [data-demo-action="toggleDemoMask"]').click()
+            d_page.keyboard.press('Escape')
+            d_page.locator('#demoSplitOverlay').wait_for(state='detached')
+
+            # Check 5E+POE Lesson Guide & 5 real lab activity photos + interactive Wrench
+            d_page.locator('[data-demo-mode="lesson"]').click()
+            d_page.locator('.demo-activity-grid img').nth(4).wait_for()
+            d_page.wait_for_function('Array.from(document.querySelectorAll(".demo-activity-grid img")).every(i => i.complete && i.naturalWidth > 100)')
+            d_page.locator('[data-demo-action="toggleDemoWrench"]').click()
+            assert '20 N' in d_page.locator('#app').inner_text()
+            check_no_overflow(d_page, 'demo-lesson-390')
+            d_page.locator('[data-demo-mode="menu"]').click()
+            d_page.locator('#demoPrimaryMenus').wait_for()
+
             # 1. Precheck + Predict -> Identity -> Submit -> Immediate real score & simulator!
             d_page.locator('[data-demo-menu="pre"]').click()
             d_page.locator('[data-demo-action="confirmDemoId"]').wait_for()
@@ -595,22 +623,32 @@ def main():
             assert 'คะแนนดิบ 3 / 3 ข้อ' in d_page.locator('#app').inner_text()
             check_no_overflow(d_page, 'demo-pre-result-390')
 
-            # 2. Group Workspace (register + add peer + sample 2-page upload + star rating + comment + feedback)
+            # 2. Group Workspace (register + add peer + real 2-page Worksheet A + multi-group live voting & aura overtake + feedback)
             d_page.locator('[data-demo-menu="group"]').click()
             d_page.locator('[data-demo-add-peer="90002"]').click()
             d_page.locator('[data-demo-action="saveDemoGroup"]').click()
             d_page.locator('[data-demo-action="fillSampleWorksheet"]').click()
             d_page.locator('[data-demo-rotate-page="1"][data-demo-rotate-dir="1"]').click()
-            d_page.wait_for_timeout(250)
+            d_page.wait_for_timeout(300)
             d_page.locator('[data-demo-action="finalizeDemoGroup"]').click()
             d_page.locator('[data-demo-group-step="peer"]').first.click()
+            # Vote for G02 (primary pair) AND vote 3 stars for G03 to overtake G01 (16+3=19 > 18)!
             d_page.locator('[data-demo-stars="3"]').click()
             d_page.locator('#demoReviewComment').fill('อธิบายเงื่อนไขสมดุลโมเมนต์และน้ำหนักไม้เมตรชัดเจนมาก')
             d_page.locator('#demoSubmitReviewBtn').click()
-            d_page.locator('.receipt').wait_for()
-            assert 'DEMO-REV-' in d_page.locator('.receipt').inner_text()
+            d_page.locator('[data-demo-gallery-card="G02"] .receipt').wait_for()
+            assert 'DEMO-REV-' in d_page.locator('[data-demo-gallery-card="G02"] .receipt').inner_text()
+            d_page.locator('[data-demo-vote-group="G03"][data-demo-vote-stars="3"]').click()
+            d_page.locator('[data-demo-quick-comment="G03"]').click()
+            d_page.locator('[data-demo-vote-form="G03"] button[type="submit"]').click()
+            d_page.locator('[data-demo-gallery-card="G03"] .receipt').wait_for()
+            # Verify G03 now holds the brightest Golden Aura Leader crown on the 8-team board!
+            d_page.locator('[data-demo-mode="menu"]').click()
+            assert d_page.locator('[data-demo-team-card="G03"].aura-leader').count() == 1
+            assert d_page.locator('[data-demo-team-card="G01"].aura-leader').count() == 0
+            d_page.locator('[data-demo-mode="group"]').click()
             d_page.locator('[data-demo-group-step="feedback"]').first.click()
-            assert 'G08' in d_page.locator('.feedback-card').inner_text()
+            assert 'G08' in d_page.locator('.feedback-card').first.inner_text()
 
             # 3. Postcheck + Exit Ticket -> Immediate Paired Report!
             d_page.locator('[data-demo-menu="post"]').click()

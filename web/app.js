@@ -809,8 +809,8 @@ function renderRoomsView() {
     <button class="demo-entry-card" data-action="enterDemo" id="enterDemoBtn">
       <div>
         <span class="pill test">สำหรับกรรมการ / ผู้เยี่ยมชม · LocalStorage เท่านั้น</span>
-        <h3>ทดสอบระบบ (จำลองนักเรียนครบ 1 คาบ + ดูผลสอบจริงทันที)</h3>
-        <p>ทดลองทำตั้งแต่ยืนยันตัวตน, Precheck + Predict, งานกลุ่ม (แนบภาพจำลอง · กดให้ดาว · คอมเมนต์เพื่อน) จนจบ Postcheck + Exit Ticket พร้อมดูผลสอบและตารางเปรียบเทียบก่อน–หลังโดยไม่กระทบฐานข้อมูลจริง และกดล้างแคชได้ทุกเมื่อ</p>
+        <h3>ห้องทดสอบเสมือนจริง (กระดาน 8 ทีมดาวออร่าสด · ใบงาน A จริง 2 หน้า · ครบ 1 คาบ)</h3>
+        <p>เปิดมาเห็นกระดานงานกลุ่มทั้ง 8 ทีมและกลุ่มดาวสูงสุดเปล่งแสงออร่าสีทองทันที พร้อมใบงาน A จริงที่มีเฉลยแตกต่างกัน 2 หน้าครบทุกกลุ่ม ทดลองโหวตดาวหลายกลุ่ม จอฉาย 2 หน้าเต็มจอแบบปิดบังชื่อ ภาพกิจกรรม 5E+POE และทำแบบทดสอบก่อน–หลังได้โดยไม่กระทบฐานข้อมูลจริง</p>
       </div>
       <span class="button primary" style="pointer-events:none">เข้าสู่โหมดทดสอบ ${icon('arrow')}</span>
     </button>
@@ -4976,6 +4976,7 @@ document.addEventListener('click', async e => {
       render();
     }
     else if (action === 'exitDemo') {
+      document.body.classList.remove('ws-fs-open');
       view = 'rooms';
       location.hash = 'rooms';
       await refresh(true);
@@ -5450,6 +5451,7 @@ $('#menuToggleBtn').onclick = () => setDrawer(!drawerOpen);
 $('#drawerBackdrop').onclick = () => setDrawer(false);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    if (typeof handleDemoEscape === 'function' && handleDemoEscape()) return;
     if (wsZoomState) { wsZoomState = null; render(); return; }
     if (groupUi.peerSplitOpen) { groupUi.peerSplitOpen = false; groupUi.peerSplitScale = 1; render(); return; }
     if (projectorSplitFull) { projectorSplitFull = false; render(); return; }

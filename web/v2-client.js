@@ -194,6 +194,7 @@ async function compressWorksheetImage(file, maxSide = 1500, targetBytes = 420000
   // Load into Image element for canvas resizing & compression
   const img = await new Promise((resolve, reject) => {
     const el = new Image();
+    if (/^https?:\/\//i.test(dataUrl)) el.crossOrigin = 'anonymous';
     el.onload = () => resolve(el);
     el.onerror = () => reject(new Error('INVALID_IMAGE'));
     el.src = dataUrl;
@@ -252,6 +253,7 @@ async function rotateDataUrl90(dataUrl, direction = 1, maxSide = 1500, targetByt
   if (!dataUrl) throw new Error('INVALID_IMAGE');
   const img = await new Promise((resolve, reject) => {
     const el = new Image();
+    if (/^https?:\/\//i.test(dataUrl)) el.crossOrigin = 'anonymous';
     el.onload = () => resolve(el);
     el.onerror = () => reject(new Error('INVALID_IMAGE'));
     el.src = dataUrl;

@@ -5,7 +5,8 @@
  * Localhost-only (127.0.0.1); zero cloud calls, zero real student data.
  */
 import http from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { createHash } from 'node:crypto';
@@ -71,6 +72,19 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && req.url === '/favicon.ico') {
       res.writeHead(204).end();
+      return;
+    }
+    if (req.method === 'GET' && req.url.startsWith('/demo-assets/')) {
+      const relPath = decodeURIComponent(req.url.split('?')[0]).replace(/^\/+/, '');
+      const baseDir = resolve(ROOT, 'demo-assets');
+      const absPath = resolve(ROOT, relPath);
+      if (absPath.startsWith(baseDir) && existsSync(absPath)) {
+        const mime = absPath.endsWith('.png') ? 'image/png' : absPath.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+        res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=300' });
+        res.end(readFileSync(absPath));
+        return;
+      }
+      res.writeHead(404).end('Not Found');
       return;
     }
     if (req.method === 'GET' && (req.url === '/' || req.url.startsWith('/?'))) {
